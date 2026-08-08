@@ -36,16 +36,28 @@ def sem_build_py():
 
 @pytest.fixture()
 def com_build_py():
-    """Escreve um `_build.py` como o CI faria, e limpa depois."""
+    """Escreve um `_build.py` como o CI faria, e limpa depois.
+
+    O ``invalidate_caches()`` não é zelo excessivo. O importador guarda a
+    listagem de cada pasta indexada pelo mtime dela, e o mtime tem resolução de
+    um segundo em boa parte dos sistemas de arquivo. Criar o ``_build.py`` e
+    importá-lo no mesmo segundo faz o Python não enxergar o arquivo que ele
+    mesmo acabou de escrever: o ``from ._build import ...`` levanta
+    ``ImportError``, o ``build_info`` cai no valor vazio e o teste falha
+    dizendo que o carimbo não chegou. Falhava mais ou menos uma vez em três,
+    conforme a máquina.
+    """
     BUILD_MODULE.write_text(
         'CLIENT_ID = "Iv1.doCarimbo"\nTAG = "v9.9.9"\nBUILT_AT = "2026-08-08T03:00:00Z"\n',
         encoding="utf-8",
     )
     sys.modules.pop("pzshare._build", None)
+    importlib.invalidate_caches()
     yield importlib.reload(build_info)
 
     BUILD_MODULE.unlink(missing_ok=True)
     sys.modules.pop("pzshare._build", None)
+    importlib.invalidate_caches()
     importlib.reload(build_info)
 
 
