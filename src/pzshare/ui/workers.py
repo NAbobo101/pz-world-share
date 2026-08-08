@@ -87,13 +87,25 @@ class JobRunner(QObject):
         super().__init__(parent)
         self._thread: QThread | None = None
         self._job: Job | None = None
+        self._idle = True
         self._on_progress: Callable[[str, float], None] | None = None
         self._on_done: Callable[[Any], None] | None = None
         self._on_error: Callable[[str, Exception], None] | None = None
 
     @property
     def busy(self) -> bool:
-        return self._thread is not None and self._thread.isRunning()
+        """Há trabalho pendente?
+
+        Repare que não é ``thread.isRunning()``. Quando o ``on_done`` roda, a
+        thread de trabalho **ainda está viva**: ela já devolveu o resultado, mas
+        o ``quit()`` está na fila da interface, atrás do próprio ``on_done``.
+        Perguntar pela thread fazia um callback que dispara a etapa seguinte
+        levar "já há uma operação em andamento" na cara — que é exatamente o que
+        o botão Hospedar faz, conferindo os mods num job e abrindo o jogo noutro.
+
+        O que interessa é se o job entregou, não se a thread já desmontou.
+        """
+        return not self._idle
 
     def start(
         self,
@@ -106,6 +118,12 @@ class JobRunner(QObject):
         if self.busy:
             raise RuntimeError("Já há uma operação em andamento.")
 
+        # A thread anterior já entregou tudo; encerrar aqui evita duas threads
+        # vivas ao mesmo tempo e um `_clear` atrasado apagando as referências
+        # do job novo.
+        self._settle()
+
+        self._idle = False
         self._on_progress = on_progress
         self._on_done = on_done
         self._on_error = on_error
@@ -144,18 +162,38 @@ class JobRunner(QObject):
 
     @Slot(object)
     def _relay_done(self, result: Any) -> None:
+        # Liberar a vez **antes** de chamar o callback: ele pode encadear a
+        # etapa seguinte, e nesse momento o job já entregou tudo que tinha.
+        self._idle = True
         if self._on_done is not None:
             self._on_done(result)
 
     @Slot(str, object)
     def _relay_error(self, message: str, error: Exception) -> None:
+        self._idle = True
         if self._on_error is not None:
             self._on_error(message, error)
 
     # -- limpeza ------------------------------------------------------------ #
 
+    @Slot()
     def _clear(self) -> None:
-        """Solta thread e job depois que a thread realmente parou.
+        """Aposenta a thread que acabou de terminar, se ainda for a atual.
+
+        A comparação com ``sender()`` importa: se o ``on_done`` já começou outro
+        job, esta chamada é o eco da thread anterior, que o ``start`` já
+        encerrou. Sem o teste, ela apagaria as referências do job novo e o
+        segundo trabalho morreria no meio.
+        """
+        if self.sender() is not self._thread:
+            return
+        self._settle()
+        self._on_progress = None
+        self._on_done = None
+        self._on_error = None
+
+    def _settle(self) -> None:
+        """Encerra a thread atual e solta as referências.
 
         O ``wait()`` não é enfeite: sem ele, largar a referência do ``Job``
         destrói, a partir da thread principal, um ``QObject`` cuja afinidade é
@@ -164,12 +202,10 @@ class JobRunner(QObject):
         thread, job = self._thread, self._job
         self._thread = None
         self._job = None
-        self._on_progress = None
-        self._on_done = None
-        self._on_error = None
-
-        if thread is not None:
-            thread.wait()
-            thread.deleteLater()
+        if thread is None:
+            return
+        thread.quit()
+        thread.wait()
+        thread.deleteLater()
         if job is not None:
             job.deleteLater()

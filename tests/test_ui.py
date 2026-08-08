@@ -498,3 +498,43 @@ def test_o_runner_libera_a_vez_para_o_proximo_job(qt_app):
     """Depois de terminar, `busy` volta a ser falso e outro job entra."""
     runner = _roda_o_runner(lambda progress: 1, on_done=lambda res: None)
     assert not runner.busy
+
+
+def test_o_callback_pode_encadear_a_etapa_seguinte(qt_app):
+    """É assim que o botão Hospedar funciona: confere os mods, depois abre o jogo.
+
+    A checagem prévia vai para um job (ela fala com o GitHub e travaria a
+    janela); os diálogos e a sessão vêm no `on_done`. Se o runner ainda se
+    achar ocupado nessa hora, a segunda etapa é recusada e o fluxo para com
+    "já há uma operação em andamento" — sem hospedar nada.
+
+    O erro estava em medir ocupação pela thread: quando o `on_done` roda, a
+    thread ainda está viva, porque o `quit()` está na fila atrás dele.
+    """
+    from PySide6.QtCore import QCoreApplication, QDeadlineTimer, QEventLoop
+
+    from pzshare.ui.workers import JobRunner
+
+    runner = JobRunner()
+    etapas: list[str] = []
+    recusou: list[str] = []
+
+    def segunda_etapa(_):
+        etapas.append("fase 2")
+
+    def primeira_pronta(_):
+        etapas.append("fase 1")
+        assert not runner.busy, "o runner ainda se achava ocupado no on_done"
+        try:
+            runner.start(lambda progress: "abriu o jogo", on_done=segunda_etapa)
+        except RuntimeError as erro:
+            recusou.append(str(erro))
+
+    runner.start(lambda progress: "mods conferidos", on_done=primeira_pronta)
+
+    prazo = QDeadlineTimer(10_000)
+    while len(etapas) < 2 and not prazo.hasExpired():
+        QCoreApplication.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, 20)
+
+    assert not recusou, recusou
+    assert etapas == ["fase 1", "fase 2"]
