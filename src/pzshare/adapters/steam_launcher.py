@@ -37,15 +37,16 @@ WATCHDOG_STARTUP_TIMEOUT = 180.0
 class SteamLauncher:
     """Implementa ``ports.GameLauncher``."""
 
-    def __init__(self, game_dir: Path | None = None) -> None:
+    def __init__(self, game_dir: Path | None = None, steam_root: Path | None = None) -> None:
         self._game_dir = game_dir
-        self._steam_root: Path | None = None
+        self._steam_root = steam_root
 
     # ------------------------------------------------------------------ #
     # Onde a Steam guarda as coisas
     # ------------------------------------------------------------------ #
 
     def steam_root(self) -> Path | None:
+        """A raiz da Steam: fixada nas configurações, ou procurada nos lugares de sempre."""
         if self._steam_root is not None:
             return self._steam_root
 

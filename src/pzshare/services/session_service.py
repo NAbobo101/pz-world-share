@@ -112,20 +112,26 @@ class SessionService:
         moment = now or datetime.now(UTC)
         return lock, sha, bool(lock and lock.is_stale(moment, LOCK_STALE_AFTER))
 
-    def find_interrupted_session(self, world_name: str) -> InterruptedSession | None:
+    def find_interrupted_session(
+        self, world_name: str, *, status: WorldStatus | None = None, me: str | None = None
+    ) -> InterruptedSession | None:
         """Detecta um lock nosso sobrando de um app que caiu.
 
         Sem isto, quem tivesse o app fechado à força ficaria com o mundo travado
         em seu próprio nome e sem saber como devolvê-lo.
+
+        ``status`` e ``me`` existem para quem já pagou essas chamadas — a tela de
+        detalhe do mundo busca o status de qualquer jeito, e refazer a consulta
+        aqui seria duas idas ao GitHub para reler exatamente o mesmo estado.
         """
-        lock, sha = self.sync.read_lock()
+        current = status or self.sync.status(world_name)
+        lock, sha = current.lock, current.lock_sha
         if lock is None or sha is None:
             return None
-        if lock.holder != self.sync.who():
+        if lock.holder != (me if me is not None else self.sync.who()):
             return None
 
-        status = self.sync.status(world_name)
-        dirty = status.plan.action in (SyncAction.PUSH, SyncAction.CONFLICT)
+        dirty = current.plan.action in (SyncAction.PUSH, SyncAction.CONFLICT)
         return InterruptedSession(lock=lock, lock_sha=sha, local_is_dirty=dirty)
 
     def acquire(self, world_name: str, *, force: bool = False) -> HostSession:

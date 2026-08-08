@@ -17,6 +17,7 @@ from .adapters.gh_client import GitHubClient
 from .adapters.gh_index import GitHubIndex
 from .adapters.gh_releases import GitHubReleases
 from .adapters.registry import WorldRegistry, parse_repo
+from .adapters.settings import Settings, SettingsStore, resolve_all
 from .adapters.steam_launcher import SteamLauncher
 from .adapters.zomboid_paths import ZomboidFolder
 from .domain.errors import AuthError, PzShareError, WorldNotFound
@@ -47,12 +48,42 @@ class App:
         zomboid_dir: Path | None = None,
         registry: WorldRegistry | None = None,
         token_store=None,
+        settings_store: SettingsStore | None = None,
     ) -> None:
-        self.folder = ZomboidFolder(zomboid_dir)
         self.registry = registry or WorldRegistry()
         self.token_store = token_store or default_token_store()
-        self.launcher = SteamLauncher()
+        self.settings_store = settings_store or SettingsStore()
+        self._explicit = {"zomboid_dir": zomboid_dir}
         self._client: GitHubClient | None = None
+        self._login: str | None = None
+        self.apply_settings(self.settings_store.load(), persist=False)
+
+    # ------------------------------------------------------------------ #
+    # Configurações
+    # ------------------------------------------------------------------ #
+
+    def apply_settings(self, settings: Settings, *, persist: bool = True) -> None:
+        """Monta (ou remonta) as peças que dependem de caminhos.
+
+        Chamado no boot e de novo quando o usuário salva a tela de
+        configurações — trocar a pasta Zomboid tem que valer na hora, sem
+        exigir que ele reabra o app.
+        """
+        if persist:
+            self.settings_store.save(settings)
+        self.settings = settings
+        self.overrides = resolve_all(settings, explicit=self._explicit)
+
+        self.folder = ZomboidFolder(self.overrides["zomboid_dir"].path)
+        self.launcher = SteamLauncher(
+            game_dir=self.overrides["game_dir"].path,
+            steam_root=self.overrides["steam_root"].path,
+        )
+
+    @property
+    def work_dir(self) -> Path | None:
+        """Onde o empacotamento monta os volumes. ``None`` = ao lado do save."""
+        return self.overrides["work_dir"].path
 
     # ------------------------------------------------------------------ #
     # Sessão do GitHub
@@ -90,13 +121,22 @@ class App:
     def sign_out(self) -> None:
         self.token_store.clear_token()
         self._client = None
+        self._login = None
 
     def current_user(self) -> str | None:
+        """O login do GitHub, consultado uma vez por sessão.
+
+        Era uma requisição a cada chamada — e como a janela pergunta isso em
+        cliques de botão, cada pergunta era uma pausa na interface.
+        """
+        if self._login is not None:
+            return self._login
         try:
             response = self.client().request("GET", "/user")
         except PzShareError:
             return None
-        return response.json()["login"] if response else None
+        self._login = response.json()["login"] if response else None
+        return self._login
 
     # ------------------------------------------------------------------ #
     # Mundos
@@ -154,6 +194,21 @@ class App:
         self.registry.link(name, repo)
         return WorldEntry(name=name, repo=repo, local=self.folder.find_world(name))
 
+    def unlink_world(self, world_name: str) -> None:
+        """Solta o mundo do repositório, sem apagar nada.
+
+        Precisa limpar **dois** lugares: o registro deste computador e o
+        ``state.json`` gravado dentro do próprio save. O segundo tem prioridade
+        em ``_repo_for`` justamente porque viaja junto com o mundo — limpar só
+        o registro deixaria o vínculo de pé e o usuário sem entender por quê.
+
+        O save, as configs e o repositório no GitHub ficam onde estão.
+        """
+        self.registry.unlink(world_name)
+        world = self.folder.find_world(world_name)
+        if world is not None and world.save_present:
+            self.folder.clear_state(world)
+
     # ------------------------------------------------------------------ #
     # Serviços por mundo
     # ------------------------------------------------------------------ #
@@ -170,6 +225,7 @@ class App:
             GitHubIndex(client, target),
             GitHubReleases(client, target),
             ZstdTarArchiver(),
+            work_dir=self.work_dir,
             app_version=__version__,
         )
 

@@ -33,6 +33,19 @@ Enquanto estiver vazio, o app cai no campo de token manual das configurações.
 SCOPE = "repo"
 """Necessário para criar o repositório do mundo e publicar releases nele."""
 
+NEW_TOKEN_URL = (
+    "https://github.com/settings/tokens/new"
+    "?description=PZ%20World%20Share"
+    f"&scopes={SCOPE}"
+)
+"""Página de criação de token **já com o escopo marcado**.
+
+Existe porque "cole um Personal Access Token" é uma instrução inútil para quem
+não é programador. Com esta URL o caminho vira: clicar, gerar, copiar, colar —
+sem precisar entender o que é um escopo nem caçar a opção certa numa lista de
+trinta caixinhas.
+"""
+
 SERVICE_NAME = "pzshare"
 ACCOUNT_NAME = "github-token"
 

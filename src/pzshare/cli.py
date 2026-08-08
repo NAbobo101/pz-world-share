@@ -221,6 +221,46 @@ def cmd_unlock(app: App, args) -> int:
     return 0
 
 
+def cmd_config(app: App, args) -> int:
+    """Mostra os quatro caminhos e **de onde cada um veio**.
+
+    É o comando de suporte: quando algo falhar na casa de um amigo, isto
+    responde "por que ele está olhando na pasta errada?" sem pedir print de tela.
+    """
+    from .adapters.settings import FIELDS, LABELS
+
+    print(f"Arquivo de configuração: {app.settings_store.path}")
+    print(f"Mundos vinculados:       {app.registry.path}")
+    print(f"Conta do GitHub:         {'conectado' if app.is_signed_in else 'não conectado'}")
+    print()
+
+    detectados = {
+        "zomboid_dir": app.folder.base,
+        "game_dir": app.launcher.locate_game(),
+        "steam_root": app.launcher.steam_root(),
+        "work_dir": app.work_dir or (app.folder.base / ".pzshare-tmp"),
+    }
+    for field in FIELDS:
+        override = app.overrides[field]
+        valor = override.path or detectados[field] or "(não encontrado)"
+        print(f"{LABELS[field]:<26} {valor}")
+        print(f"{'':<26} └─ {override.source.value}")
+
+    mods = len(app.launcher.installed_workshop_ids())
+    print()
+    print(f"Mundos encontrados: {len(app.folder.list_worlds())}")
+    print(f"Mods da Workshop assinados: {mods}")
+    return 0
+
+
+def cmd_unlink(app: App, args) -> int:
+    repo = app._repo_for(args.world)
+    app.unlink_world(args.world)
+    print(f"'{args.world}' desvinculado de {repo or '(nenhum repositório)'}.")
+    print("Nada foi apagado: save, configurações e repositório continuam onde estavam.")
+    return 0
+
+
 def cmd_gui(app: App, args) -> int:
     from .ui.main_window import run
 
@@ -301,6 +341,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("world")
     p.add_argument("--force", action="store_true")
     p.set_defaults(func=cmd_unlock)
+
+    sub.add_parser(
+        "config", help="Mostrar onde o app está procurando as coisas", parents=[comuns]
+    ).set_defaults(func=cmd_config)
+
+    p = sub.add_parser("unlink", help="Desvincular um mundo do repositório", parents=[comuns])
+    p.add_argument("world")
+    p.set_defaults(func=cmd_unlink)
 
     p = sub.add_parser("gui", help="Abrir a janela", parents=[comuns])
     p.set_defaults(func=cmd_gui)

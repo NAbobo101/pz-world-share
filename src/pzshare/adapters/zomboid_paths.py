@@ -18,6 +18,7 @@ logins de todo mundo.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
@@ -176,6 +177,20 @@ class ZomboidFolder:
         temporary = path.with_suffix(".json.tmp")
         temporary.write_text(json.dumps(state.to_json(), indent=2), encoding="utf-8")
         temporary.replace(path)
+
+    def clear_state(self, world: LocalWorld) -> None:
+        """Desfaz o vínculo gravado dentro do save.
+
+        Some com o ``.pzshare/state.json`` e nada mais: o save, as configs e o
+        repositório no GitHub continuam intactos. Depois disto o mundo volta a
+        ser "não rastreado" — se for vinculado de novo, ``decide()`` cai em
+        ``UNTRACKED_LOCAL`` e pergunta ao usuário em vez de chutar.
+        """
+        self.state_path(world).unlink(missing_ok=True)
+        # `rmdir` só remove pasta vazia, que é exatamente o que se quer: se
+        # alguma versão futura guardar mais coisa ali, ela sobrevive.
+        with contextlib.suppress(OSError):
+            (world.save_dir / STATE_DIR_NAME).rmdir()
 
     def record_sync(self, world: LocalWorld, repo: str, version: int) -> LocalState:
         """Grava o estado **depois** de mexer no save.

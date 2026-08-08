@@ -224,3 +224,65 @@ def test_link_invalido_devolve_erro_legivel(pcs, hub, monkeypatch, capsys):
     _, amigo = pcs
     assert rodar(["add", "isso nao e um link"], amigo, hub, "token-amigo", monkeypatch) == 1
     assert "github.com" in capsys.readouterr().err
+
+
+# --------------------------------------------------------------------------- #
+# Comandos de suporte
+# --------------------------------------------------------------------------- #
+
+
+def test_config_mostra_os_caminhos_e_a_origem_de_cada_um(pcs, hub, monkeypatch, capsys):
+    """O comando que substitui "me manda um print" quando algo falha longe."""
+    joao, _ = pcs
+    assert rodar(["config"], joao, hub, "token-joao", monkeypatch) == 0
+
+    saida = capsys.readouterr().out
+    rotulos = ("Pasta Zomboid", "Pasta do Project Zomboid", "Pasta da Steam", "Pasta de trabalho")
+    for rotulo in rotulos:
+        assert rotulo in saida
+    assert "argumento da linha de comando" in saida  # o --zomboid-dir do teste
+    assert "detectado automaticamente" in saida
+    assert "Mundos encontrados: 1" in saida
+
+
+def test_config_denuncia_variavel_de_ambiente_mandando_mais(pcs, hub, monkeypatch, capsys):
+    joao, _ = pcs
+    monkeypatch.setenv("PZSHARE_GAME_DIR", "/opt/zomboid")
+
+    rodar(["config"], joao, hub, "token-joao", monkeypatch)
+    saida = capsys.readouterr().out
+
+    assert "/opt/zomboid" in saida
+    assert "variável de ambiente" in saida
+
+
+def test_unlink_limpa_registro_e_estado(pcs, hub, monkeypatch, capsys):
+    joao, _ = pcs
+    rodar(["push", WORLD], joao, hub, "token-joao", monkeypatch)
+    estado = joao / "Saves" / "Multiplayer" / WORLD / ".pzshare" / "state.json"
+    assert estado.is_file()
+    capsys.readouterr()
+
+    assert rodar(["unlink", WORLD], joao, hub, "token-joao", monkeypatch) == 0
+    saida = capsys.readouterr().out
+
+    assert "desvinculado" in saida
+    assert "Nada foi apagado" in saida
+    assert not estado.exists()
+    assert (joao / "Saves" / "Multiplayer" / WORLD / "players.db").is_file()
+    assert ("joao/world-share-servertest", "manifest.json") in hub.files
+
+
+def test_apos_desvincular_o_status_vira_conflito_em_vez_de_sobrescrever(
+    pcs, hub, monkeypatch, capsys
+):
+    """O caminho seguro: o app pergunta em vez de chutar qual lado é o novo."""
+    joao, _ = pcs
+    rodar(["push", WORLD], joao, hub, "token-joao", monkeypatch)
+    rodar(["unlink", WORLD], joao, hub, "token-joao", monkeypatch)
+    link = "https://github.com/joao/world-share-servertest"
+    rodar(["add", link], joao, hub, "token-joao", monkeypatch)
+    capsys.readouterr()
+
+    rodar(["status", WORLD], joao, hub, "token-joao", monkeypatch)
+    assert "CONFLITO" in capsys.readouterr().out

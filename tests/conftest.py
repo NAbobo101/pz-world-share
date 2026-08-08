@@ -51,6 +51,28 @@ def build_save(root: Path, name: str = "servertest", chunks: int = 120) -> Path:
     return save
 
 
+@pytest.fixture(autouse=True)
+def isolate_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Nenhum teste enxerga (nem suja) a configuração real do usuário.
+
+    Vale para todos: ``WorldRegistry`` e ``SettingsStore`` caem os dois em
+    ``config_dir()``, então sem isto uma escolha salva na máquina de quem roda
+    os testes mudaria o resultado deles.
+    """
+    config = tmp_path / "config"
+    monkeypatch.setenv("PZSHARE_CONFIG_DIR", str(config))
+    for variable in (
+        "PZSHARE_ZOMBOID_DIR",
+        "PZSHARE_GAME_DIR",
+        "PZSHARE_STEAM_ROOT",
+        "PZSHARE_WORK_DIR",
+        "PZSHARE_TOKEN_FILE",
+        "PZSHARE_CLIENT_ID",
+    ):
+        monkeypatch.delenv(variable, raising=False)
+    return config
+
+
 @pytest.fixture()
 def zomboid_dir(tmp_path: Path) -> Path:
     """Uma pasta ``Zomboid`` completa com um mundo chamado ``servertest``."""

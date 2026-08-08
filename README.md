@@ -37,14 +37,21 @@ pzshare --help     # ou use pela linha de comando
 
 ## Usando
 
-1. **Entre no GitHub.** O app mostra um código de oito caracteres; você cola em
-   github.com/login/device e pronto.
+1. **Entre no GitHub.** Clique em *Criar token no GitHub* — a página abre com a
+   permissão certa já marcada; gere, copie e cole. (Quando este build tiver um
+   OAuth App configurado, vira só um código de oito caracteres; veja
+   [Para publicar um build](#para-publicar-um-build).)
 2. **Escolha um mundo.** Os mundos deste computador aparecem sozinhos. Para
    entrar num mundo de outra pessoa, use *Adicionar por link do GitHub* e cole o
    endereço do repositório dela.
 3. **Aperte Hospedar sessão.** O app sincroniza, confere os mods, trava o mundo
    em seu nome, abre o jogo — e quando você fechar, publica o backup e libera
    para o próximo.
+
+Se o app não achar seus mundos ou o jogo — porque o Zomboid está num disco
+secundário, por exemplo — abra **⚙ Configurações** e aponte a pasta. Cada linha
+valida na hora (quantos mundos achou, se o executável está lá, quantos mods
+você assinou) e o rodapé diz de onde veio cada valor.
 
 Pela linha de comando o fluxo é o mesmo:
 
@@ -57,6 +64,8 @@ pzshare add https://github.com/fulano/world-share-servertest
 pzshare pull servertest
 pzshare host servertest      # sincroniza, abre o jogo, publica ao fechar
 pzshare log servertest
+pzshare config               # onde o app está procurando as coisas, e por quê
+pzshare unlink servertest
 ```
 
 ## O que o app se recusa a fazer
@@ -100,7 +109,7 @@ src/pzshare/
 ```
 
 ```bash
-pytest                    # 109 testes, sem tocar em rede
+pytest                    # 162 testes, sem tocar em rede
 pytest tests/test_cli.py  # dois computadores simulados, fluxo completo
 ```
 
@@ -110,11 +119,21 @@ peça de que tudo depende.
 
 ### Para publicar um build
 
-O Device Flow precisa de um OAuth App registrado uma vez em *Settings →
-Developer settings → OAuth Apps*, com *Device Flow* habilitado. O `client_id`
-vai em `adapters/gh_auth.py` (ele não é segredo — o Device Flow foi desenhado
-para clientes que não conseguem guardar um). Enquanto ele estiver vazio, o app
-cai no campo de Personal Access Token.
+Enquanto o `CLIENT_ID` de `adapters/gh_auth.py` estiver vazio, o login acontece
+por token pessoal — clicável, mas com três passos a mais. Para ativar o código
+de oito caracteres, registre o OAuth App **uma vez**:
+
+1. github.com → foto do perfil → **Settings** → **Developer settings** →
+   **OAuth Apps** → **New OAuth App**
+2. *Application name*: `PZ World Share` · *Homepage URL* e *Authorization
+   callback URL*: a URL deste repositório (o callback é obrigatório no
+   formulário, mas o Device Flow nunca o usa)
+3. Marque **Enable Device Flow**, logo abaixo do callback
+4. **Register application** e copie o **Client ID** para `CLIENT_ID`
+
+O client secret não é necessário: o Device Flow foi desenhado para clientes que
+não têm onde guardar um segredo — que é o caso de um `.exe` na máquina do
+usuário. Pelo mesmo motivo, o `client_id` no código-fonte não é um vazamento.
 
 ```bash
 pyinstaller pzshare.spec

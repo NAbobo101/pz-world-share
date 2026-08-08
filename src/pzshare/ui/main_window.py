@@ -10,7 +10,8 @@ from __future__ import annotations
 import sys
 from datetime import UTC, datetime
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
@@ -31,7 +32,7 @@ from PySide6.QtWidgets import (
 
 from .. import __version__
 from ..app import App, WorldEntry
-from ..domain.errors import AuthError, LockHeldError, MissingMods
+from ..domain.errors import AuthError, GameNotFound, LockHeldError, MissingMods
 from ..domain.sync_decision import SyncAction
 from .dialogs import (
     AddByLinkDialog,
@@ -40,6 +41,7 @@ from .dialogs import (
     SignInDialog,
     confirm_force_unlock,
 )
+from .settings_dialog import SettingsDialog
 from .workers import JobRunner
 
 BADGES = {
@@ -116,6 +118,12 @@ class WorldListPage(QWidget):
         adicionar.clicked.connect(self.window.add_by_link)
         botoes.addWidget(adicionar)
 
+        # Também está no menu Ferramentas, mas ninguém procura menu quando o
+        # jogo não é detectado — e é exatamente essa a hora de achar isto aqui.
+        self.settings_button = QPushButton("⚙ Configurações")
+        self.settings_button.clicked.connect(self.window.open_settings)
+        botoes.addWidget(self.settings_button)
+
         botoes.addStretch()
         atualizar = QPushButton("Atualizar lista")
         atualizar.clicked.connect(self.refresh)
@@ -175,6 +183,7 @@ class WorldDetailPage(QWidget):
         self.window = window
         self.entry: WorldEntry | None = None
         self.status = None
+        self.interrupted = None
 
         layout = QVBoxLayout(self)
 
@@ -199,6 +208,23 @@ class WorldDetailPage(QWidget):
         self.summary.setWordWrap(True)
         layout.addWidget(self.summary)
 
+        # Banner de sessão interrompida: aparece quando o lock é nosso e há
+        # progresso que nunca subiu — ou seja, quando o app morreu no meio.
+        self.resume_box = QWidget()
+        resume_layout = QHBoxLayout(self.resume_box)
+        resume_layout.setContentsMargins(8, 8, 8, 8)
+        self.resume_box.setStyleSheet(
+            "background: #fff3e0; border: 1px solid #ef6c00; border-radius: 6px;"
+        )
+        self.resume_label = QLabel("")
+        self.resume_label.setWordWrap(True)
+        resume_layout.addWidget(self.resume_label, 1)
+        self.resume_button = QPushButton("Publicar e liberar o mundo")
+        self.resume_button.clicked.connect(self.window.resume_current)
+        resume_layout.addWidget(self.resume_button)
+        self.resume_box.setVisible(False)
+        layout.addWidget(self.resume_box)
+
         layout.addWidget(QLabel("Mods da Workshop exigidos:"))
         self.mods = QListWidget()
         self.mods.setMaximumHeight(90)
@@ -221,11 +247,28 @@ class WorldDetailPage(QWidget):
         self.host_button.clicked.connect(self.window.host_current)
         botoes.addWidget(self.host_button)
         botoes.addStretch()
+
+        self.unlink_button = QPushButton("Desvincular do repositório")
+        self.unlink_button.clicked.connect(self.window.unlink_current)
+        botoes.addWidget(self.unlink_button)
         layout.addLayout(botoes)
 
-    def show_status(self, status, sessions: list[dict]) -> None:
+    def show_status(self, status, sessions: list[dict], interrupted=None) -> None:
         self.status = status
+        self.interrupted = interrupted
         self.title.setText(status.name)
+
+        if interrupted is not None and interrupted.has_unpublished_progress:
+            self.resume_label.setText(
+                f"<b>Você tem uma sessão pendente neste mundo.</b><br>"
+                f"O mundo está travado em seu nome desde "
+                f"{interrupted.lock.since:%d/%m %H:%M UTC} e há progresso que nunca "
+                f"chegou ao GitHub. Enquanto isso, ninguém do grupo consegue hospedar."
+            )
+            self.resume_label.setTextFormat(Qt.TextFormat.RichText)
+        self.resume_box.setVisible(
+            interrupted is not None and interrupted.has_unpublished_progress
+        )
 
         rotulo, cor = BADGES[status.plan.action]
         self.badge.setText(
@@ -393,9 +436,73 @@ class MainWindow(QMainWindow):
             self.stack.addWidget(page)
         self.setCentralWidget(self.stack)
 
+        self._build_menu()
         self.statusBar().showMessage("Pronto.")
         self.list_page.refresh()
         QTimer.singleShot(0, self._ensure_signed_in)
+
+    # -- menu -------------------------------------------------------------- #
+
+    def _build_menu(self) -> None:
+        barra = self.menuBar()
+
+        conta = barra.addMenu("&Conta")
+        self.account_action = conta.addAction("Não conectado")
+        self.account_action.setEnabled(False)
+        conta.addSeparator()
+        self.sign_in_action = conta.addAction("Entrar…")
+        self.sign_in_action.triggered.connect(self._require_sign_in)
+        self.sign_out_action = conta.addAction("Sair da conta")
+        self.sign_out_action.triggered.connect(self.sign_out)
+
+        ferramentas = barra.addMenu("&Ferramentas")
+        ferramentas.addAction("Configurações…").triggered.connect(self.open_settings)
+        ferramentas.addAction("Adicionar mundo por link…").triggered.connect(self.add_by_link)
+        ferramentas.addAction("Abrir a pasta Zomboid").triggered.connect(self._open_zomboid_dir)
+
+        ajuda = barra.addMenu("A&juda")
+        ajuda.addAction("Sobre").triggered.connect(self._show_about)
+
+        self._refresh_account_menu()
+
+    def _refresh_account_menu(self, login: str | None = None) -> None:
+        conectado = login or ("…" if self.app.is_signed_in else None)
+        self.account_action.setText(
+            f"Conectado como {conectado}" if conectado else "Não conectado"
+        )
+        self.sign_in_action.setEnabled(not self.app.is_signed_in)
+        self.sign_out_action.setEnabled(self.app.is_signed_in)
+
+    def sign_out(self) -> None:
+        self.app.sign_out()
+        self.current = None
+        self._refresh_account_menu()
+        self.statusBar().showMessage("Desconectado do GitHub.")
+        self.show_list()
+
+    def _open_zomboid_dir(self) -> None:
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.app.folder.base)))
+
+    def _show_about(self) -> None:
+        QMessageBox.about(
+            self,
+            "Sobre o PZ World Share",
+            f"<b>PZ World Share {__version__}</b><br><br>"
+            "Revezamento de host para mundos multiplayer de Project Zomboid.<br><br>"
+            f"Pasta Zomboid: <code>{self.app.folder.base}</code><br>"
+            f"Configurações: <code>{self.app.settings_store.path}</code><br>"
+            f"Mundos vinculados: <code>{self.app.registry.path}</code>",
+        )
+
+    def open_settings(self) -> None:
+        """A tela de configurações, e o que fazer quando ela é salva."""
+        dialogo = SettingsDialog(self.app, self)
+        if dialogo.exec() != SettingsDialog.DialogCode.Accepted:
+            return
+        self.app.apply_settings(dialogo.collect())
+        self.current = None
+        self.show_list()
+        self.statusBar().showMessage(f"Configurações salvas. Lendo {self.app.folder.base}.")
 
     # -- navegação --------------------------------------------------------- #
 
@@ -458,16 +565,70 @@ class MainWindow(QMainWindow):
             return
 
         def trabalho(progress):
-            sync = self.app.sync_for(entry.name, entry.repo)
+            session = self.app.session_for(entry.name, entry.repo)
+            sync = session.sync
             status = sync.status(entry.name)
             sessions = []
             for nome in sync.index.list_dir("sessions")[-25:]:
                 raw, _ = sync.index.read_json(f"sessions/{nome}")
                 if raw:
                     sessions.append(raw)
-            return status, sessions
+            # Reaproveita o status que acabou de custar rede, em vez de o
+            # serviço buscar tudo de novo só para responder a mesma pergunta.
+            interrompida = session.find_interrupted_session(
+                entry.name, status=status, me=self.app.current_user()
+            )
+            return status, sessions, interrompida
 
-        self._run(trabalho, on_done=lambda par: self.detail_page.show_status(*par))
+        self._run(
+            trabalho,
+            on_done=lambda trio: (
+                self.detail_page.show_status(*trio),
+                self._refresh_account_menu(self.app.current_user()),
+            ),
+        )
+
+    def unlink_current(self) -> None:
+        entry = self.current
+        if entry is None:
+            return
+
+        resposta = QMessageBox.question(
+            self,
+            "Desvincular mundo",
+            f"<b>Desvincular '{entry.name}' de {entry.repo or 'nenhum repositório'}?</b>"
+            "<br><br>"
+            "<b>Nada é apagado:</b> o save, as configurações e o repositório no GitHub "
+            "continuam exatamente onde estão. O app só esquece que os dois estavam "
+            "ligados.<br><br>"
+            "Para voltar atrás, adicione o link de novo — o app vai perguntar se este "
+            "save já é a versão publicada, em vez de baixar por cima.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if resposta != QMessageBox.StandardButton.Yes:
+            return
+
+        self.app.unlink_world(entry.name)
+        self.current = None
+        self.show_list()
+        self.statusBar().showMessage(f"'{entry.name}' desvinculado.")
+
+    def resume_current(self) -> None:
+        """Publica o que ficou pendente de uma sessão que morreu no meio."""
+        entry = self.current
+        interrompida = self.detail_page.interrupted
+        if entry is None or interrompida is None:
+            return
+
+        session = self.app.session_for(entry.name, entry.repo)
+        self._run_with_progress(
+            entry.name,
+            lambda progress: session.resume_interrupted(
+                entry.name, interrompida, progress=progress
+            ),
+            on_done=lambda _: self._load_status(),
+        )
 
     def sync_current(self) -> None:
         entry = self.current
@@ -526,19 +687,41 @@ class MainWindow(QMainWindow):
         )
 
     def host_current(self) -> None:
+        """Hospedar, em duas fases.
+
+        A checagem prévia lê o disco e **fala com o GitHub**. Feita direto aqui,
+        no clique, ela travava a janela até a rede responder — e numa conexão
+        ruim isso é o Windows marcando o app como "não está respondendo". Então
+        a fase 1 vai para um worker e a fase 2 (os diálogos, que só podem rodar
+        na thread da interface) espera o resultado.
+        """
         entry = self.current
         if entry is None:
             return
         session = self.app.session_for(entry.name, entry.repo)
 
-        check = session.check_mods(entry.name)
+        def preflight(progress):
+            progress("Conferindo mods e disponibilidade do mundo…", -1.0)
+            check = session.check_mods(entry.name)
+            lock, _, stale = session.inspect_lock()
+            return check, lock, stale, self.app.current_user()
+
+        self.statusBar().showMessage("Conferindo antes de hospedar…")
+        self._run(preflight, on_done=lambda dados: self._host_after_preflight(session, *dados))
+
+    def _host_after_preflight(self, session, check, lock, stale, me) -> None:
+        """Fase 2: os diálogos, já com tudo em mãos e sem esperar rede."""
+        entry = self.current
+        if entry is None:
+            return
+        self.statusBar().showMessage("Pronto.")
+
         if not check.ok:
             MissingModsDialog(check, self).exec()
             return
 
-        lock, _, stale = session.inspect_lock()
         forcar = False
-        if lock is not None and lock.holder != self.app.current_user():
+        if lock is not None and lock.holder != me:
             if not stale:
                 QMessageBox.information(
                     self,
@@ -617,10 +800,24 @@ class MainWindow(QMainWindow):
         if isinstance(erro, AuthError):
             self.app.sign_out()
             QMessageBox.warning(self, "Sessão do GitHub expirada", mensagem)
+            self._refresh_account_menu()
             self._require_sign_in()
             return
         if isinstance(erro, LockHeldError):
             QMessageBox.information(self, "Mundo ocupado", mensagem)
+            return
+        if isinstance(erro, GameNotFound):
+            # A mensagem manda "apontar a pasta do jogo nas configurações" —
+            # então o botão que leva até lá tem que estar aqui, ou a instrução
+            # é uma promessa vazia.
+            caixa = QMessageBox(
+                QMessageBox.Icon.Warning, "Jogo não encontrado", mensagem, parent=self
+            )
+            abrir = caixa.addButton("Abrir configurações", QMessageBox.ButtonRole.AcceptRole)
+            caixa.addButton("Fechar", QMessageBox.ButtonRole.RejectRole)
+            caixa.exec()
+            if caixa.clickedButton() is abrir:
+                self.open_settings()
             return
         QMessageBox.warning(self, "Não deu certo", mensagem)
         self.statusBar().showMessage("Falhou.")

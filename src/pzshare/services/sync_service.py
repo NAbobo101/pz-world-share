@@ -45,6 +45,13 @@ class WorldStatus:
     manifest: Manifest | None
     lock: Lock | None
     local: LocalWorld | None
+    lock_sha: str | None = None
+    """O ``sha`` do ``lock.json`` no momento da leitura.
+
+    Guardado porque é o que permite *escrever* no lock depois — e porque a tela
+    já paga a chamada de rede que o obtém. Sem isto, retomar uma sessão
+    interrompida custaria uma segunda ida ao GitHub para reler o mesmo arquivo.
+    """
 
     @property
     def is_locked(self) -> bool:
@@ -94,7 +101,7 @@ class SyncService:
         """Compara disco e nuvem e devolve o veredito, sem mexer em nada."""
         local = self.folder.find_world(world_name)
         manifest, _ = self.read_manifest()
-        lock, _ = self.read_lock()
+        lock, lock_sha = self.read_lock()
 
         state = self.folder.read_state(local) if local else None
         fingerprint = (
@@ -115,6 +122,7 @@ class SyncService:
             manifest=manifest,
             lock=lock,
             local=local,
+            lock_sha=lock_sha,
         )
 
     # ------------------------------------------------------------------ #
