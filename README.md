@@ -24,8 +24,20 @@ segunda sessão.
 
 ## Instalar
 
-Baixe o `PZWorldShare.exe` da última release e dê dois cliques. Não precisa de
-Git, nem de Python, nem de conta em lugar nenhum além do GitHub.
+Peça o `PZWorldShare.exe` ao João e dê dois cliques. Não precisa de Git, nem de
+Python, nem de conta em lugar nenhum além do GitHub.
+
+Este repositório é privado, então o arquivo é distribuído a mão. Para conferir
+que o que você recebeu é o que o GitHub construiu, compare o hash com o que
+está nas notas da release:
+
+```powershell
+Get-FileHash PZWorldShare.exe -Algorithm SHA256
+```
+
+Se o Windows barrar na primeira execução (*"O Windows protegeu o seu PC"*):
+**Mais informações** → **Executar assim mesmo**. Executável sem assinatura
+digital é sempre barrado — assinar exige certificado pago.
 
 Para rodar a partir do código:
 
@@ -109,7 +121,7 @@ src/pzshare/
 ```
 
 ```bash
-pytest                    # 162 testes, sem tocar em rede
+pytest                    # 168 testes, sem tocar em rede
 pytest tests/test_cli.py  # dois computadores simulados, fluxo completo
 ```
 
@@ -119,9 +131,9 @@ peça de que tudo depende.
 
 ### Para publicar um build
 
-Enquanto o `CLIENT_ID` de `adapters/gh_auth.py` estiver vazio, o login acontece
-por token pessoal — clicável, mas com três passos a mais. Para ativar o código
-de oito caracteres, registre o OAuth App **uma vez**:
+Enquanto não houver um OAuth App configurado, o login acontece por token
+pessoal — clicável, mas com três passos a mais. Para ativar o código de oito
+caracteres, registre o App **uma vez**:
 
 1. github.com → foto do perfil → **Settings** → **Developer settings** →
    **OAuth Apps** → **New OAuth App**
@@ -129,12 +141,33 @@ de oito caracteres, registre o OAuth App **uma vez**:
    callback URL*: a URL deste repositório (o callback é obrigatório no
    formulário, mas o Device Flow nunca o usa)
 3. Marque **Enable Device Flow**, logo abaixo do callback
-4. **Register application** e copie o **Client ID** para `CLIENT_ID`
+4. **Register application** e copie o **Client ID**
 
 O client secret não é necessário: o Device Flow foi desenhado para clientes que
 não têm onde guardar um segredo — que é o caso de um `.exe` na máquina do
-usuário. Pelo mesmo motivo, o `client_id` no código-fonte não é um vazamento.
+usuário. Pelo mesmo motivo, o `client_id` não é um vazamento.
+
+Com o App registrado, crie a variável **`PZSHARE_CLIENT_ID`** em *Settings →
+Secrets and variables → Actions → **Variables*** (Variables, não Secrets). O
+próximo build a carimba dentro do executável — sem commit nenhum. Confirme com
+`PZWorldShare.exe config`, que diz qual forma de login o build tem.
+
+### Publicar uma release
 
 ```bash
-pyinstaller pzshare.spec
+# 1. suba a versão nos dois lugares
+#    src/pzshare/__init__.py  e  pyproject.toml
+# 2. crie a tag — é ela que dispara o build
+git tag v0.1.1 && git push --tags
 ```
+
+O workflow roda testes e lint no Linux e, só se passarem, constrói o `.exe` num
+runner Windows e publica a release com o SHA256 nas notas. **Commits e pushes
+não consomem minutos da cota** — só a tag consome, uns 9 min por release.
+
+Para testar o build sem gastar uma tag, use *Actions → Publicar release → Run
+workflow*: ele constrói e anexa o `.exe` como artefato, sem criar release.
+
+O build precisa rodar no Windows porque o PyInstaller não faz compilação
+cruzada. Localmente, `pyinstaller pzshare.spec` gera um binário da plataforma em
+que você está — útil para conferir o spec, inútil para distribuir.

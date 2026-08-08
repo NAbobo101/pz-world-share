@@ -9,6 +9,11 @@ build/
 .coverage
 htmlcov/
 
+# gerados pelo CI logo antes do PyInstaller — nunca versionados, senão um
+# valor de teste vazaria para dentro de um build de verdade
+src/pzshare/_build.py
+version_info.txt
+
 # artefatos locais do app
 *.tar.zst
 *.tar.zst.part*

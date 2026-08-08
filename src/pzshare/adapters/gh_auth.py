@@ -19,15 +19,18 @@ from pathlib import Path
 
 import httpx
 
+from .. import build_info
 from ..domain.errors import AuthError
 
 DEVICE_CODE_URL = "https://github.com/login/device/code"
 ACCESS_TOKEN_URL = "https://github.com/login/oauth/access_token"
 
-CLIENT_ID = os.environ.get("PZSHARE_CLIENT_ID", "")
-"""Preenchido com o client_id do OAuth App registrado uma única vez.
+CLIENT_ID = build_info.CLIENT_ID
+"""O ``client_id`` do OAuth App, carimbado no build ou vindo do ambiente.
 
-Enquanto estiver vazio, o app cai no campo de token manual das configurações.
+Enquanto estiver vazio, o app cai no caminho do token pessoal — que é clicável,
+mas tem três passos a mais. Veja ``pzshare.build_info`` para o porquê de não ser
+lido direto de ``os.environ``.
 """
 
 SCOPE = "repo"

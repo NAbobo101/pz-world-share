@@ -227,8 +227,16 @@ def cmd_config(app: App, args) -> int:
     É o comando de suporte: quando algo falhar na casa de um amigo, isto
     responde "por que ele está olhando na pasta errada?" sem pedir print de tela.
     """
+    from . import build_info
     from .adapters.settings import FIELDS, LABELS
 
+    login = (
+        "código de 8 caracteres (OAuth App configurado)"
+        if build_info.CLIENT_ID
+        else "token pessoal (este build não tem OAuth App)"
+    )
+    print(f"Versão:                  {__version__} — {build_info.describe()}")
+    print(f"Forma de login:          {login}")
     print(f"Arquivo de configuração: {app.settings_store.path}")
     print(f"Mundos vinculados:       {app.registry.path}")
     print(f"Conta do GitHub:         {'conectado' if app.is_signed_in else 'não conectado'}")

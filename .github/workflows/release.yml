@@ -1,0 +1,207 @@
+name: Publicar release
+
+# O gatilho é a TAG, não o push. Commits e pull requests não gastam minuto
+# nenhum da cota — só a decisão explícita de publicar um build gasta.
+#
+# Custo por release: ~1 min de Linux (1x) + ~4 min de Windows (2x) = ~9 min
+# cobrados. Com 2.000 min/mês da conta grátis, dá para ~200 releases.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:  # botão manual, para testar sem queimar uma tag
+
+permissions:
+  contents: write  # necessário para o `gh release create`
+
+jobs:
+  testes:
+    name: Testes e lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Instalar dependências
+        run: pip install -e ".[gui,dev]" ruff
+
+      - name: Lint
+        run: ruff check src tests
+
+      - name: Testes
+        # A suíte inclui testes de interface; sem display, o Qt precisa do
+        # backend offscreen ou aborta o processo inteiro.
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: pytest -q
+
+  build:
+    name: Construir o .exe
+    # Roda no Windows porque o PyInstaller não faz compilação cruzada: um build
+    # no Linux produz um binário Linux, inútil aqui.
+    runs-on: windows-latest
+    needs: testes  # não gasta minuto de Windows (2x) com código quebrado
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Instalar dependências
+        run: pip install -e ".[gui]" pyinstaller
+
+      - name: Descobrir a versão
+        id: versao
+        shell: bash
+        run: |
+          declarada=$(python -c "import sys; sys.path.insert(0,'src'); import pzshare; print(pzshare.__version__)")
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            tag="${{ github.ref_name }}"
+          else
+            tag="v${declarada}-manual"
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "declarada=${declarada}" >> "$GITHUB_OUTPUT"
+          echo "Tag: ${tag} | __version__: ${declarada}"
+
+      - name: Conferir que a tag bate com a versão do código
+        # Sem isto sai um .exe etiquetado v0.2.0 que se apresenta como 0.1.0 —
+        # e aí ninguém consegue dizer qual build alguém está rodando.
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          esperada="v${{ steps.versao.outputs.declarada }}"
+          if [ "${{ steps.versao.outputs.tag }}" != "$esperada" ]; then
+            echo "::error::A tag ${{ steps.versao.outputs.tag }} não bate com __version__ (${esperada})."
+            echo "Atualize src/pzshare/__init__.py e pyproject.toml, ou crie a tag ${esperada}."
+            exit 1
+          fi
+
+      - name: Carimbar o build
+        # Num .exe congelado não há variável de ambiente: o client_id do OAuth
+        # App precisa virar código antes do PyInstaller rodar.
+        shell: bash
+        env:
+          CLIENT_ID: ${{ vars.PZSHARE_CLIENT_ID }}
+        run: |
+          cat > src/pzshare/_build.py <<EOF
+          # Gerado pelo CI. Não versionado.
+          CLIENT_ID = "${CLIENT_ID}"
+          TAG = "${{ steps.versao.outputs.tag }}"
+          BUILT_AT = "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          EOF
+          if [ -z "${CLIENT_ID}" ]; then
+            echo "::warning::Sem a variável PZSHARE_CLIENT_ID: este build sai só com login por token pessoal."
+          fi
+
+      - name: Gerar o recurso de versão do Windows
+        # Um binário identificado é menos suspeito para o SmartScreen que um
+        # anônimo. Não substitui assinatura de código, mas é o que dá para
+        # fazer sem certificado pago.
+        shell: bash
+        run: |
+          v="${{ steps.versao.outputs.declarada }}"
+          IFS=. read -r maior menor patch <<< "$v"
+          cat > version_info.txt <<EOF
+          VSVersionInfo(
+            ffi=FixedFileInfo(
+              filevers=(${maior}, ${menor}, ${patch}, 0),
+              prodvers=(${maior}, ${menor}, ${patch}, 0),
+              mask=0x3f, flags=0x0, OS=0x40004, fileType=0x1, subtype=0x0,
+              date=(0, 0)
+            ),
+            kids=[
+              StringFileInfo([
+                StringTable('040904B0', [
+                  StringStruct('CompanyName', 'PZ World Share'),
+                  StringStruct('FileDescription', 'Revezamento de host para mundos de Project Zomboid'),
+                  StringStruct('FileVersion', '${v}.0'),
+                  StringStruct('InternalName', 'PZWorldShare'),
+                  StringStruct('OriginalFilename', 'PZWorldShare.exe'),
+                  StringStruct('ProductName', 'PZ World Share'),
+                  StringStruct('ProductVersion', '${v}.0')
+                ])
+              ]),
+              VarFileInfo([VarStruct('Translation', [1033, 1200])])
+            ]
+          )
+          EOF
+
+      - name: Construir
+        run: pyinstaller pzshare.spec --noconfirm
+
+      - name: Conferir que o .exe abre
+        # Um binário que não executa é pior que build nenhum: seria distribuído
+        # antes de alguém descobrir. `config` exercita imports, disco e Qt.
+        shell: bash
+        run: |
+          ./dist/PZWorldShare.exe --version
+          ./dist/PZWorldShare.exe config
+
+      - name: Calcular o SHA256
+        id: hash
+        shell: bash
+        run: |
+          soma=$(sha256sum dist/PZWorldShare.exe | cut -d' ' -f1)
+          echo "sha256=${soma}" >> "$GITHUB_OUTPUT"
+          echo "SHA256: ${soma}"
+
+      - name: Publicar a release
+        if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LOGIN_INFO: ${{ vars.PZSHARE_CLIENT_ID && 'código de 8 caracteres' || 'token pessoal' }}
+        run: |
+          cat > notas.md <<EOF
+          ## PZ World Share ${{ steps.versao.outputs.tag }}
+
+          Baixe o **PZWorldShare.exe** abaixo. Não precisa instalar nada — nem
+          Python, nem Git.
+
+          **Forma de login neste build:** ${LOGIN_INFO}
+
+          ### Se o Windows bloquear
+
+          Executáveis sem assinatura digital costumam ser barrados na primeira
+          execução. Se aparecer *"O Windows protegeu o seu PC"*:
+
+          > **Mais informações** → **Executar assim mesmo**
+
+          Se o antivírus apagar o arquivo, é falso positivo — o build é público
+          e sai deste repositório, do commit \`${{ github.sha }}\`.
+
+          ### Confira o arquivo
+
+          Se você recebeu este \`.exe\` por Discord ou Drive, confirme que é o
+          mesmo que o GitHub construiu. No PowerShell:
+
+          \`\`\`
+          Get-FileHash PZWorldShare.exe -Algorithm SHA256
+          \`\`\`
+
+          Deve dar:
+
+          \`\`\`
+          ${{ steps.hash.outputs.sha256 }}
+          \`\`\`
+          EOF
+
+          gh release create "${{ steps.versao.outputs.tag }}" \
+            dist/PZWorldShare.exe \
+            --title "PZ World Share ${{ steps.versao.outputs.tag }}" \
+            --notes-file notas.md
+
+      - name: Guardar o .exe (execução manual)
+        # Sem tag não há release; o artefato permite baixar e testar assim mesmo.
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: PZWorldShare-${{ steps.versao.outputs.tag }}
+          path: dist/PZWorldShare.exe
+          retention-days: 7  # artefato conta como armazenamento; não acumular
