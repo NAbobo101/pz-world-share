@@ -245,6 +245,33 @@ def test_config_mostra_os_caminhos_e_a_origem_de_cada_um(pcs, hub, monkeypatch, 
     assert "Mundos encontrados: 1" in saida
 
 
+def test_config_sobrevive_ao_console_do_windows(pcs, hub, monkeypatch, capsys):
+    """A saída tem que caber em cp1252, a tabela do console do Windows.
+
+    Este teste existe por um defeito real: `cmd_config` imprimia `└─`, que não
+    existe em cp1252, e o `.exe` morria de ``UnicodeEncodeError`` — num build
+    windowed, pendurado num diálogo modal que ninguém podia fechar. Um runner de
+    CI ficou 41 minutos travado nisso antes de alguém perceber.
+
+    Rodando no Linux nada disso aparece, porque aqui a saída é UTF-8. Por isso a
+    checagem é explícita: é o único jeito de o defeito falhar barato, aqui, em
+    vez de caro, num runner Windows.
+    """
+    joao, _ = pcs
+    assert rodar(["config"], joao, hub, "token-joao", monkeypatch) == 0
+
+    capturado = capsys.readouterr()
+    for fluxo, texto in (("stdout", capturado.out), ("stderr", capturado.err)):
+        try:
+            texto.encode("cp1252")
+        except UnicodeEncodeError as erro:
+            culpado = texto[erro.start : erro.end]
+            raise AssertionError(
+                f"{fluxo} tem caractere fora do cp1252: {culpado!r} "
+                f"(U+{ord(culpado[0]):04X}) — o console do Windows não imprime isso."
+            ) from erro
+
+
 def test_config_denuncia_variavel_de_ambiente_mandando_mais(pcs, hub, monkeypatch, capsys):
     joao, _ = pcs
     monkeypatch.setenv("PZSHARE_GAME_DIR", "/opt/zomboid")

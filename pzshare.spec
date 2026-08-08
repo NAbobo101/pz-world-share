@@ -79,7 +79,14 @@ exe = EXE(
     # argumentos: `__main__.py` se anexa ao console do Windows quando recebe
     # algum — veja o comentário lá.
     console=False,
-    disable_windowed_traceback=False,
+    # LIGADO de propósito (isto é, o diálogo fica DESLIGADO). Num build windowed
+    # o bootloader captura o traceback do processo filho e o mostra numa caixa
+    # modal — que numa máquina sem ninguém olhando (um runner de CI, um script)
+    # não fecha nunca: o processo pai fica pendurado até alguém matá-lo. Um
+    # crash tem que virar código de saída diferente de zero, não uma espera
+    # infinita. O preço é perder o traceback em janela; ele continua indo para o
+    # console anexado, que é onde serve para alguma coisa.
+    disable_windowed_traceback=True,
     argv_emulation=False,
     target_arch=None,
     codesign_identity=None,

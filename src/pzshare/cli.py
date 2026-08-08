@@ -252,7 +252,10 @@ def cmd_config(app: App, args) -> int:
         override = app.overrides[field]
         valor = override.path or detectados[field] or "(não encontrado)"
         print(f"{LABELS[field]:<26} {valor}")
-        print(f"{'':<26} └─ {override.source.value}")
+        # ASCII de propósito: `└─` não existe em cp1252, e o console do Windows
+        # derrubava o processo inteiro aqui — justo no comando de suporte, que
+        # é o que alguém roda quando já está com problema.
+        print(f"{'':<26} \\_ {override.source.value}")
 
     mods = len(app.launcher.installed_workshop_ids())
     print()

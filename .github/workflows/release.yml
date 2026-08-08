@@ -55,6 +55,10 @@ jobs:
     # no Linux produz um binário Linux, inútil aqui.
     runs-on: windows-latest
     needs: testes  # não gasta minuto de Windows (2x) com código quebrado
+    # O limite padrão da Actions é 6 horas. Um `.exe` que trava esperando um
+    # clique que nunca vem queimaria as 6 horas inteiras — em minuto de Windows,
+    # que conta 2x. Já aconteceu: 41 min de espera até alguém cancelar a mão.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -149,6 +153,10 @@ jobs:
       - name: Conferir que o .exe abre
         # Um binário que não executa é pior que build nenhum: seria distribuído
         # antes de alguém descobrir. `config` exercita imports, disco e Qt.
+        #
+        # Estes dois comandos levam ~3 segundos. Se passarem de 5 minutos, o
+        # binário está pendurado em alguma coisa e não vai destravar sozinho.
+        timeout-minutes: 5
         shell: bash
         run: |
           ./dist/PZWorldShare.exe --version
