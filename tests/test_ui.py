@@ -56,6 +56,13 @@ def janela(qt_app, tmp_path: Path):
         token_store=TokenStoreFalso(),
     )
     window = MainWindow(app)
+    # A janela agenda `_ensure_signed_in` com `singleShot(0)`. Como nenhum teste
+    # de tela gira o laço de eventos, esse disparo fica pendurado e sobra para o
+    # primeiro teste que girar — e se o token já tiver sido limpo por outro
+    # teste no meio do caminho, o que aparece é um diálogo modal que trava a
+    # suíte inteira. Drenar aqui, com a sessão ainda válida, mata o problema na
+    # origem em vez de cada teste ter que se defender dele.
+    qt_app.processEvents()
     yield window
     window.close()
 
@@ -382,3 +389,112 @@ def test_sem_sessao_interrompida_o_banner_fica_escondido(janela):
 
 def test_o_botao_de_desvincular_existe_na_tela_de_detalhe(janela):
     assert "Desvincular" in janela.detail_page.unlink_button.text()
+
+
+# --------------------------------------------------------------------------- #
+# JobRunner: em que thread o resultado chega
+# --------------------------------------------------------------------------- #
+#
+# Este bloco existe por causa de um crash real no Windows. Os callbacks eram
+# ligados direto aos sinais do `Job`; como são lambdas, e lambda não é método de
+# `QObject`, o PySide não tinha receptor de quem herdar afinidade de thread — a
+# `AutoConnection` não virava fila e o `on_done` rodava na thread de trabalho.
+# Ele mexe em widget, então o Qt6Gui morria com acesso inválido e o app fechava
+# sem deixar rastro.
+#
+# Os testes de tela acima não pegavam isso porque chamam `show_status`
+# diretamente. O que importa aqui não é o resultado — é a thread em que ele
+# chega.
+
+
+def _roda_o_runner(work, **callbacks):
+    """Roda um job até o fim, girando o laço de eventos da thread principal.
+
+    Girar o laço é o ponto: é ele que entrega as conexões em fila. Um teste que
+    só desse ``thread.wait()`` passaria mesmo com o bug, porque aí o resultado
+    chega pela via direta — na thread errada, que é justamente o que se quer
+    flagrar.
+    """
+    from PySide6.QtCore import QCoreApplication, QDeadlineTimer, QEventLoop
+
+    from pzshare.ui.workers import JobRunner
+
+    acabou: list[bool] = []
+    embrulhados = {}
+    for nome, callback in callbacks.items():
+        def embrulha(*args, _cb=callback, _final=nome in ("on_done", "on_error")):
+            _cb(*args)
+            if _final:
+                acabou.append(True)
+
+        embrulhados[nome] = embrulha
+
+    runner = JobRunner()
+    runner.start(work, **embrulhados)
+
+    prazo = QDeadlineTimer(10_000)
+    while not acabou and not prazo.hasExpired():
+        QCoreApplication.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, 20)
+    while runner.busy and not prazo.hasExpired():
+        QCoreApplication.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, 20)
+
+    assert acabou, "o job não terminou em 10 s"
+    return runner
+
+
+def test_o_resultado_chega_na_thread_da_interface(qt_app):
+    """O `on_done` **tem** que rodar na thread da UI: ele mexe em widget."""
+    import threading
+
+    principal = threading.current_thread().name
+    anotado = {}
+
+    def trabalho(progress):
+        anotado["trabalho"] = threading.current_thread().name
+        progress("a meio caminho", 0.5)
+        return "resultado"
+
+    _roda_o_runner(
+        trabalho,
+        on_progress=lambda *_: anotado.setdefault(
+            "on_progress", threading.current_thread().name
+        ),
+        on_done=lambda res: anotado.update(
+            on_done=threading.current_thread().name, resultado=res
+        ),
+    )
+
+    assert anotado["resultado"] == "resultado"
+    # O trabalho pesado sai da thread da interface...
+    assert anotado["trabalho"] != principal
+    # ...e tudo que volta para a janela entra nela de novo.
+    assert anotado["on_progress"] == principal
+    assert anotado["on_done"] == principal
+
+
+def test_o_erro_tambem_chega_na_thread_da_interface(qt_app):
+    """Mesmo motivo: o `on_error` abre `QMessageBox`."""
+    import threading
+
+    principal = threading.current_thread().name
+    anotado = {}
+
+    def trabalho(progress):
+        raise PzShareError("mundo ocupado")
+
+    _roda_o_runner(
+        trabalho,
+        on_error=lambda msg, err: anotado.update(
+            thread=threading.current_thread().name, msg=msg, tipo=type(err)
+        ),
+    )
+
+    assert anotado["thread"] == principal
+    assert anotado["msg"] == "mundo ocupado"
+    assert anotado["tipo"] is PzShareError
+
+
+def test_o_runner_libera_a_vez_para_o_proximo_job(qt_app):
+    """Depois de terminar, `busy` volta a ser falso e outro job entra."""
+    runner = _roda_o_runner(lambda progress: 1, on_done=lambda res: None)
+    assert not runner.busy

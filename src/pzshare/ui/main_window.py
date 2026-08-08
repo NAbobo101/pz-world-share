@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import __version__
+from .. import __version__, layout
 from ..app import App, WorldEntry
 from ..domain.errors import AuthError, GameNotFound, LockHeldError, MissingMods
 from ..domain.sync_decision import SyncAction
@@ -569,22 +569,26 @@ class MainWindow(QMainWindow):
             sync = session.sync
             status = sync.status(entry.name)
             sessions = []
-            for nome in sync.index.list_dir("sessions")[-25:]:
-                raw, _ = sync.index.read_json(f"sessions/{nome}")
+            for nome in sync.index.list_dir(layout.SESSIONS_DIR)[-25:]:
+                raw, _ = sync.index.read_json(f"{layout.SESSIONS_DIR}/{nome}")
                 if raw:
                     sessions.append(raw)
             # Reaproveita o status que acabou de custar rede, em vez de o
             # serviço buscar tudo de novo só para responder a mesma pergunta.
+            me = self.app.current_user()
             interrompida = session.find_interrupted_session(
-                entry.name, status=status, me=self.app.current_user()
+                entry.name, status=status, me=me
             )
-            return status, sessions, interrompida
+            # O login volta junto de propósito: perguntá-lo de novo no `on_done`
+            # seria uma ida à rede na thread da interface, com a janela parada
+            # esperando o GitHub.
+            return status, sessions, interrompida, me
 
         self._run(
             trabalho,
-            on_done=lambda trio: (
-                self.detail_page.show_status(*trio),
-                self._refresh_account_menu(self.app.current_user()),
+            on_done=lambda dados: (
+                self.detail_page.show_status(*dados[:3]),
+                self._refresh_account_menu(dados[3]),
             ),
         )
 
