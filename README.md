@@ -152,6 +152,58 @@ Secrets and variables → Actions → **Variables*** (Variables, não Secrets). 
 próximo build a carimba dentro do executável — sem commit nenhum. Confirme com
 `PZWorldShare.exe config`, que diz qual forma de login o build tem.
 
+Pela linha de comando dá na mesma:
+
+```bash
+gh variable set PZSHARE_CLIENT_ID --body "<client_id>" -R NAbobo101/pz-world-share
+gh variable list -R NAbobo101/pz-world-share   # confere
+```
+
+Tem que ser **Variable**, não Secret: um Secret sai mascarado como `***` quando
+o workflow o escreve dentro do `_build.py`, e o build sairia sem Device Flow do
+mesmo jeito — só que em silêncio.
+
+### O token do `gh` precisa do escopo `workflow`
+
+O GitHub recusa qualquer push que toque `.github/workflows/` se o token não
+tiver o escopo `workflow` — mesmo com `repo` completo. O erro é claro
+(`refusing to allow an OAuth App to create or update workflow`), mas só aparece
+na hora do push, com o commit já pronto.
+
+```bash
+gh auth refresh -h github.com -s workflow
+gh auth status                  # 'workflow' tem que aparecer na lista de escopos
+```
+
+Isto é **interativo e não roda de dentro do Claude Code**: o `gh` imprime um
+código de 8 caracteres e espera um Enter para abrir o navegador. Rode num
+terminal de verdade. Como o servidor é headless, o navegador não abre — abra
+`https://github.com/login/device` em qualquer máquina e digite o código; ao
+autorizar, o `gh` no servidor termina sozinho.
+
+### Primeira publicação — o que ainda falta
+
+Checklist da v0.1.0, em ordem. Pode apagar esta seção quando a release existir.
+
+- [ ] `gh auth refresh -h github.com -s workflow` (seção acima) — **bloqueia
+      todo o resto**; sem isso o commit do workflow não sobe
+- [ ] Registrar o OAuth App e criar a variável `PZSHARE_CLIENT_ID` (seção
+      *Para publicar um build*). Fazer **antes** da tag: assim a primeira
+      release já sai com o login de oito caracteres, sem precisar de uma v0.1.1
+      só para recarimbar o `.exe`
+- [ ] `git push origin main` — publica o workflow no branch default, que é o
+      pré-requisito para o botão *Run workflow* aparecer no Actions
+- [ ] Build de teste sem gastar tag: `gh workflow run "Publicar release"` e
+      `gh run watch`. É o único jeito de ver o runner **Windows** — o binário
+      que se constrói aqui no Linux não prova nada sobre o `.exe`. No log do
+      passo *Conferir que o .exe abre*, o `config` tem que dizer que o login é
+      por código de oito caracteres
+- [ ] `git tag v0.1.0 && git push origin --tags`
+- [ ] Baixar o `.exe` num Windows, conferir o hash com `Get-FileHash` e abrir
+
+Custo: o repositório é privado, então os minutos são cobrados e o Windows conta
+2x — ~9 min por execução completa, dos 2.000/mês da conta grátis.
+
 ### Publicar uma release
 
 ```bash
