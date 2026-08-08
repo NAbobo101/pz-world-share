@@ -25,6 +25,17 @@ jobs:
           python-version: "3.12"
           cache: pip
 
+      - name: Instalar as bibliotecas de sistema do Qt
+        # O `libQt6Gui.so.6` linka contra estas em tempo de carga, e a imagem do
+        # runner não as traz: sem elas o `import PySide6.QtWidgets` morre com
+        # `ImportError: libEGL.so.1`, na coleta, antes de um teste sequer rodar.
+        # `QT_QPA_PLATFORM=offscreen` não resolve — a falha é do link dinâmico,
+        # anterior à escolha de plataforma do Qt.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1
+
       - name: Instalar dependências
         run: pip install -e ".[gui,dev]" ruff
 
