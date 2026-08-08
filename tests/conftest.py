@@ -18,13 +18,24 @@ PVP=false
 """
 
 
-def build_save(root: Path, name: str = "servertest", chunks: int = 120) -> Path:
-    """Monta ``Zomboid/Saves/Multiplayer/<name>`` parecido com o de verdade.
+def build_save(
+    root: Path,
+    name: str = "servertest",
+    chunks: int = 120,
+    *,
+    save_dir_name: str | None = None,
+) -> Path:
+    """Monta ``Zomboid/Saves/Multiplayer/<pasta>`` parecido com o de verdade.
 
     O real tem dezenas de milhares de ``map_*.bin`` pequenos espalhados em
     subpastas; aqui a forma é a mesma, só que em escala de teste.
+
+    ``save_dir_name`` existe porque o jogo **não** usa o nome do servidor como
+    nome de pasta: ele troca espaço por underscore, e mantém o nome literal no
+    ``Server/`` e no ``db/``. Passar as duas grafias reproduz um mundo cujo nome
+    tem espaço, que é onde o app se perdia.
     """
-    save = root / "Saves" / "Multiplayer" / name
+    save = root / "Saves" / "Multiplayer" / (save_dir_name or name)
     save.mkdir(parents=True, exist_ok=True)
     rng = random.Random(1337)
 

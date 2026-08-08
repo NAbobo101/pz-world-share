@@ -3,12 +3,25 @@
 Layout que interessa (idêntico no Windows e no Linux, mudando só a raiz)::
 
     Zomboid/
-    ├─ Saves/Multiplayer/<nome>/          o mundo: map_*.bin, players.db, …
+    ├─ Saves/Multiplayer/<pasta>/         o mundo: map_*.bin, players.db, …
     ├─ Server/<nome>.ini                  config: mods, senha, nome público
     │  ├─ <nome>_SandboxVars.lua          regras de jogo
     │  ├─ <nome>_spawnregions.lua
     │  └─ <nome>_spawnpoints.lua
     └─ db/<nome>.db                       contas dos jogadores
+
+**``<pasta>`` e ``<nome>`` não são a mesma string.** O jogo troca espaço por
+underscore ao criar a pasta do save, mas mantém o nome literal no ``Server/`` e
+no ``db/``. Um mundo chamado ``eu , miguel e caio`` vira::
+
+    Saves/Multiplayer/eu_,_miguel_e_caio/
+    Server/eu , miguel e caio.ini
+    db/eu , miguel e caio.db
+
+Tratar os dois como a mesma chave fazia um mundo só aparecer como dois — e,
+pior, fazia o pacote sair sem config e sem o ``db``, porque a busca por
+``Server/eu_,_miguel_e_caio.ini`` não achava nada e ninguém reclamava. Daí a
+descoberta parear os dois lados em vez de assumir que batem.
 
 O ``db/<nome>.db`` **entra** no pacote. Os guias de migração para servidor
 dedicado mandam deixá-lo de fora porque lá a autenticação é outra, mas aqui os
@@ -29,6 +42,32 @@ from ..domain.models import Fingerprint, LocalState, LocalWorld
 from .fingerprint import STATE_DIR_NAME, fingerprint
 
 STATE_FILE = "state.json"
+
+CLIENT_CACHE_MARKER = "serverid.dat"
+"""O que denuncia uma pasta do lado cliente, e não um mundo.
+
+Ao entrar num servidor — inclusive no seu próprio — o jogo cria uma pasta
+irmã com o cache do cliente: os pedaços do mapa já visitados, as marcas que
+aquele jogador desenhou, o zoom do minimapa. Ela aparece dentro de
+``Saves/Multiplayer`` igual a um mundo e já foi listada como se fosse um.
+
+Não dá para reconhecê-la pelo sufixo ``_player``: quem *entra* num servidor
+alheio recebe ``<serverid>_<nome>_player``, e nada impede alguém de batizar o
+mundo de ``base_player``. O que separa os dois de verdade é o conteúdo — o
+cache tem ``serverid.dat`` e não tem ``players.db``; o mundo, o contrário.
+"""
+
+
+def save_dir_name_for(server_name: str) -> str:
+    """A pasta que o jogo cria para um mundo com este nome.
+
+    Só o espaço é traduzido, porque é o único caso que se confirmou num save
+    real. Manter a regra estreita é de propósito: um palpite a mais aqui
+    inventaria uma pasta que o jogo não usa, e o mundo apareceria vazio. Para
+    tudo que já existe no disco, quem manda é a busca, não esta função — veja
+    ``ZomboidFolder._existing_save_dir``.
+    """
+    return server_name.replace(" ", "_")
 
 
 def default_zomboid_dir() -> Path:
@@ -92,57 +131,125 @@ class ZomboidFolder:
     def accounts_dir(self) -> Path:
         return self.base / "db"
 
-    def save_dir_for(self, name: str) -> Path:
-        return self.saves_dir / name
+    def save_dir_for(self, name: str, *, dir_name: str | None = None) -> Path:
+        """Onde o save deste mundo mora — ou moraria, se ainda não existe.
+
+        ``dir_name`` vem do manifesto de quem publicou: é a pasta exata que o
+        jogo usou na outra máquina, e usá-la evita que cada lado invente a sua
+        e o mundo acabe em dois lugares diferentes.
+        """
+        if dir_name:
+            return self.saves_dir / dir_name
+        existing = self._existing_save_dir(name)
+        return existing if existing is not None else self.saves_dir / save_dir_name_for(name)
 
     # -- descoberta -------------------------------------------------------- #
+
+    def _save_dirs(self) -> list[Path]:
+        """As pastas de ``Saves/Multiplayer`` que são mundo de verdade.
+
+        Fora ficam duas coisas: as que começam com ponto, que são as pastas de
+        trabalho do próprio app (``.pzshare-retired-…``, deixadas ao lado dos
+        saves porque renomear no mesmo volume é instantâneo e copiar 19 GB não
+        é), e os caches do lado cliente — veja ``CLIENT_CACHE_MARKER``.
+        """
+        if not self.saves_dir.is_dir():
+            return []
+        return [
+            p
+            for p in sorted(self.saves_dir.iterdir())
+            if p.is_dir()
+            and not p.name.startswith(".")
+            and not (p / CLIENT_CACHE_MARKER).is_file()
+        ]
+
+    def _existing_save_dir(self, server_name: str) -> Path | None:
+        """Acha a pasta deste mundo tentando as grafias que o jogo usa."""
+        for candidate in (server_name, save_dir_name_for(server_name)):
+            path = self.saves_dir / candidate
+            if path.is_dir() and not (path / CLIENT_CACHE_MARKER).is_file():
+                return path
+        return None
 
     def list_worlds(self) -> list[LocalWorld]:
         """Todos os mundos visíveis: os que têm save, os que têm só config, ou ambos.
 
-        Um mundo recém-baixado tem save e config; um mundo que o usuário criou
-        pelo botão *Host* mas nunca abriu pode ter só a config. Os dois aparecem
-        na lista — a UI usa ``is_hostable`` para saber o que oferecer.
+        Um mundo recém-baixado tem save e config; um mundo criado pelo botão
+        *Host* mas nunca aberto pode ter só a config. Os dois aparecem na lista
+        — a UI usa ``is_hostable`` para saber o que oferecer.
+
+        A ordem importa: os ``.ini`` mandam, porque o nome que está ali é o nome
+        do servidor, o que o usuário reconhece e o que o ``players.db`` amarra.
+        As pastas de save que sobram sem dono viram mundos por conta própria —
+        é o caso de quem apagou a config sem apagar o mundo.
         """
-        names: set[str] = set()
-        if self.saves_dir.is_dir():
-            # O ponto na frente filtra as pastas de trabalho do próprio app
-            # (`.pzshare-retired-…`), que ficam ao lado dos saves de propósito:
-            # renomear dentro do mesmo volume é instantâneo, copiar 19 GB não é.
-            names.update(
-                p.name
-                for p in self.saves_dir.iterdir()
-                if p.is_dir() and not p.name.startswith(".")
-            )
+        worlds: list[LocalWorld] = []
+        reivindicadas: set[Path] = set()
+
         config_dir = self.config_dir()
         if config_dir.is_dir():
-            names.update(p.stem for p in config_dir.glob("*.ini"))
+            for ini in sorted(config_dir.glob("*.ini")):
+                world = self.find_world(ini.stem)
+                if world is None:
+                    continue
+                worlds.append(world)
+                if world.save_present:
+                    reivindicadas.add(world.save_dir)
 
-        return sorted(
-            (w for w in (self.find_world(n) for n in names) if w is not None),
-            key=lambda w: w.name.lower(),
-        )
+        for save_dir in self._save_dirs():
+            if save_dir not in reivindicadas:
+                world = self.find_world(save_dir.name)
+                if world is not None:
+                    worlds.append(world)
+
+        return sorted(worlds, key=lambda w: w.name.lower())
 
     def find_world(self, name: str) -> LocalWorld | None:
-        save_dir = self.save_dir_for(name)
-        ini = self.config_dir() / f"{name}.ini"
-        save_present = save_dir.is_dir()
-        if not save_present and not ini.is_file():
+        """O mundo chamado ``name``, seja ele o nome do servidor ou o da pasta.
+
+        Aceita os dois porque o vínculo gravado no ``state.json`` e o registro
+        deste computador podem ter guardado qualquer um dos dois antes de a
+        distinção existir.
+        """
+        save_dir = self._existing_save_dir(name)
+        server_name, config = self._config_for(name, save_dir)
+        if save_dir is None and config is None:
             return None
 
+        ini = config or (self.config_dir() / f"{server_name}.ini")
         settings = parse_server_ini(ini) if ini.is_file() else {}
         return LocalWorld(
-            name=name,
-            save_dir=save_dir,
-            save_present=save_present,
+            name=server_name,
+            save_dir=save_dir if save_dir is not None else self.save_dir_for(server_name),
+            save_present=save_dir is not None,
             ini_path=ini if ini.is_file() else None,
-            sandbox_path=self._optional(self.config_dir() / f"{name}_SandboxVars.lua"),
-            spawnregions_path=self._optional(self.config_dir() / f"{name}_spawnregions.lua"),
-            spawnpoints_path=self._optional(self.config_dir() / f"{name}_spawnpoints.lua"),
-            accounts_db_path=self._optional(self.accounts_dir() / f"{name}.db"),
+            sandbox_path=self._optional(self.config_dir() / f"{server_name}_SandboxVars.lua"),
+            spawnregions_path=self._optional(self.config_dir() / f"{server_name}_spawnregions.lua"),
+            spawnpoints_path=self._optional(self.config_dir() / f"{server_name}_spawnpoints.lua"),
+            accounts_db_path=self._optional(self.accounts_dir() / f"{server_name}.db"),
             workshop_items=split_list(settings.get("WorkshopItems", "")),
             mods=split_list(settings.get("Mods", "")),
         )
+
+    def _config_for(self, name: str, save_dir: Path | None) -> tuple[str, Path | None]:
+        """``(nome do servidor, caminho do .ini)`` para um nome que pode ser o da pasta.
+
+        O caminho de volta — da pasta para o ``.ini`` — não dá para calcular:
+        underscore pode ter vindo de um espaço ou pode ser underscore mesmo. Em
+        vez de adivinhar, procura entre os ``.ini`` que existem qual deles gera
+        esta pasta. Assim ``eu_,_miguel_e_caio`` encontra
+        ``eu , miguel e caio.ini`` sem inventar regra nenhuma.
+        """
+        direct = self.config_dir() / f"{name}.ini"
+        if direct.is_file():
+            return name, direct
+
+        if save_dir is not None and self.config_dir().is_dir():
+            for ini in sorted(self.config_dir().glob("*.ini")):
+                if save_dir_name_for(ini.stem) == save_dir.name:
+                    return ini.stem, ini
+
+        return name, None
 
     @staticmethod
     def _optional(path: Path) -> Path | None:

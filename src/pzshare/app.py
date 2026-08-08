@@ -151,11 +151,18 @@ class App:
             WorldEntry(name=name, repo=self._repo_for(name, links), local=world)
             for name, world in locals_by_name.items()
         ]
-        entries += [
-            WorldEntry(name=name, repo=repo, local=None)
-            for name, repo in links.items()
-            if name not in locals_by_name
-        ]
+        for name, repo in links.items():
+            if name in locals_by_name:
+                continue
+            # O registro pode ter guardado a grafia da pasta do save (`eu_,_x`)
+            # enquanto o mundo aparece pelo nome do servidor (`eu , x`) — era
+            # assim que o app gravava antes de distinguir os dois. Resolver o
+            # nome pelo disco antes de desistir evita listar o mesmo mundo duas
+            # vezes, uma delas como se estivesse só na nuvem.
+            local = self.folder.find_world(name)
+            if local is not None and local.name in locals_by_name:
+                continue
+            entries.append(WorldEntry(name=name, repo=repo, local=None))
         return sorted(entries, key=lambda e: e.name.lower())
 
     def _repo_for(self, world_name: str, links: dict[str, str] | None = None) -> str | None:
@@ -167,7 +174,16 @@ class App:
                 return state.repo
         if links is None:
             links = {k.world_name: k.repo for k in self.registry.all()}
-        return links.get(world_name)
+        repo = links.get(world_name)
+        if repo is not None:
+            return repo
+        # As versões anteriores gravavam o registro com o nome da pasta do save,
+        # achando que era o nome do servidor. Quem vinculou um mundo naquela
+        # época perderia o vínculo aqui — e o app ofereceria publicar de novo,
+        # criando um segundo repositório para o mesmo mundo.
+        if world is not None and world.save_dir.name != world_name:
+            return links.get(world.save_dir.name)
+        return None
 
     def add_by_link(self, link: str) -> WorldEntry:
         """Vincula um repositório colado pelo usuário e descobre que mundo é.

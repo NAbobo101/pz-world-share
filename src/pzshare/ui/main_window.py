@@ -73,6 +73,23 @@ def _br_datetime(iso: str) -> str:
     return f"{momento:%d/%m %H:%M}"
 
 
+def _onde_esta(entrada: WorldEntry) -> str:
+    """A coluna "Onde está", sem prometer o que não foi verificado.
+
+    Dizia "Só na nuvem" para tudo que não tinha save no disco — mas a lista é
+    montada sem tocar na rede, então isso era palpite. Um mundo cuja config
+    existe e cujo save não aparecia como "na nuvem" e, ao ser aberto, como
+    "Vazio": a tela contradizia a lista.
+
+    Os três estados abaixo dizem só o que dá para saber lendo o disco.
+    """
+    if entrada.local and entrada.local.save_present:
+        return "Neste computador"
+    if entrada.is_linked:
+        return "Vinculado, sem cópia aqui"
+    return "Só a config, sem o mundo"
+
+
 def _tidy_table(table: QTableWidget, *, stretch_last: bool = False) -> None:
     """Ajustes que toda tabela do app quer: sem numeração à esquerda, sem edição,
     e colunas largas o bastante para o texto não quebrar em duas linhas."""
@@ -140,11 +157,7 @@ class WorldListPage(QWidget):
         self._entries = self.window.app.list_worlds()
         self.table.setRowCount(len(self._entries))
         for linha, entrada in enumerate(self._entries):
-            onde = (
-                "Neste computador"
-                if entrada.local and entrada.local.save_present
-                else "Só na nuvem"
-            )
+            onde = _onde_esta(entrada)
             for coluna, texto in enumerate(
                 (entrada.name, onde, entrada.repo or "— não vinculado —")
             ):

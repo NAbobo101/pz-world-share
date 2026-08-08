@@ -64,14 +64,22 @@ class FakeLauncher:
         return 0
 
 
-def make_stack(hub: FakeGitHub, zomboid: Path, tmp_path: Path, label: str):
+def make_stack(
+    hub: FakeGitHub,
+    zomboid: Path,
+    tmp_path: Path,
+    label: str,
+    *,
+    world: str = WORLD,
+    repo: str = REPO,
+):
     """Monta o app inteiro apontando para uma pasta Zomboid e para o GitHub falso."""
     folder = ZomboidFolder(zomboid)
     token = f"token-{label}"
     hub.logins_by_token[token] = label
     client = GitHubClient(token, client=hub.client())
-    index = GitHubIndex(client, REPO)
-    releases = GitHubReleases(client, REPO)
+    index = GitHubIndex(client, repo)
+    releases = GitHubReleases(client, repo)
     sync = SyncService(
         folder,
         index,
@@ -79,7 +87,7 @@ def make_stack(hub: FakeGitHub, zomboid: Path, tmp_path: Path, label: str):
         ZstdTarArchiver(threads=0),
         work_dir=tmp_path / f"trabalho-{label}",
     )
-    launcher = FakeLauncher(folder.save_dir_for(WORLD), who=label)
+    launcher = FakeLauncher(folder.save_dir_for(world), who=label)
     return folder, sync, SessionService(sync, folder, launcher), launcher
 
 
@@ -491,3 +499,129 @@ def test_pastas_de_trabalho_nao_aparecem_como_mundos(joao):
     (folder.saves_dir / ".pzshare-retired-servertest-20260807").mkdir()
 
     assert [w.name for w in folder.list_worlds()] == [WORLD]
+
+
+# --------------------------------------------------------------------------- #
+# Mundo cujo nome tem espaço — o caso que quebrava calado
+# --------------------------------------------------------------------------- #
+
+NOME_COM_ESPACO = "eu , miguel e caio"
+PASTA_COM_ESPACO = "eu_,_miguel_e_caio"
+REPO_COM_ESPACO = "joao/world-share-eu-miguel-e-caio"
+
+
+@pytest.fixture()
+def dois_pcs_nome_com_espaco(hub: FakeGitHub, tmp_path: Path):
+    """Duas máquinas e um mundo cujo nome o jogo grafa de dois jeitos."""
+    zomboid_joao = tmp_path / "pc-joao" / "Zomboid"
+    build_save(zomboid_joao, name=NOME_COM_ESPACO, save_dir_name=PASTA_COM_ESPACO)
+
+    zomboid_amigo = tmp_path / "pc-amigo" / "Zomboid"
+    zomboid_amigo.mkdir(parents=True)
+
+    return (
+        make_stack(
+            hub, zomboid_joao, tmp_path, "joao", world=NOME_COM_ESPACO, repo=REPO_COM_ESPACO
+        ),
+        make_stack(
+            hub, zomboid_amigo, tmp_path, "amigo", world=NOME_COM_ESPACO, repo=REPO_COM_ESPACO
+        ),
+    )
+
+
+def test_mundo_com_espaco_no_nome_viaja_inteiro(dois_pcs_nome_com_espaco):
+    """O teste que teria evitado publicar um mundo sem config, sem mods e sem contas."""
+    (folder_joao, sync_joao, _, _), (folder_amigo, sync_amigo, _, _) = dois_pcs_nome_com_espaco
+
+    manifest = sync_joao.init(NOME_COM_ESPACO)
+
+    # O manifesto leva as duas grafias: o nome que o usuário reconhece e a
+    # pasta que o jogo criou. Sem a segunda, o outro lado tem que adivinhar.
+    assert manifest.server_name == NOME_COM_ESPACO
+    assert manifest.save_dir_name == PASTA_COM_ESPACO
+    # E os mods param de vir vazios, que era o que desarmava a trava do
+    # "não hospedar sem os mods" na máquina de quem baixasse.
+    assert manifest.workshop_items == ("2392709985", "1299328280")
+
+    sync_amigo.pull(NOME_COM_ESPACO)
+
+    # O amigo recebe a mesma pasta, não uma grafia inventada por ele.
+    assert (folder_amigo.saves_dir / PASTA_COM_ESPACO).is_dir()
+    assert tree(folder_amigo.saves_dir / PASTA_COM_ESPACO) == tree(
+        folder_joao.saves_dir / PASTA_COM_ESPACO
+    )
+    # E os três lugares do mundo chegaram, com o nome do servidor.
+    assert (folder_amigo.config_dir() / f"{NOME_COM_ESPACO}.ini").is_file()
+    assert (folder_amigo.accounts_dir() / f"{NOME_COM_ESPACO}.db").is_file()
+
+    mundo = folder_amigo.find_world(NOME_COM_ESPACO)
+    assert mundo is not None and mundo.is_hostable
+
+
+def test_o_revezamento_funciona_com_nome_com_espaco(dois_pcs_nome_com_espaco):
+    """João hospeda, o amigo hospeda, João hospeda de novo — sem duplicar pasta."""
+    (folder_joao, sync_joao, sessao_joao, _), (
+        folder_amigo,
+        sync_amigo,
+        sessao_amigo,
+        _,
+    ) = dois_pcs_nome_com_espaco
+
+    sync_joao.init(NOME_COM_ESPACO)
+    sessao_joao.host(NOME_COM_ESPACO)
+    sessao_amigo.host(NOME_COM_ESPACO)  # baixa a v2, joga, publica a v3
+    sessao_joao.host(NOME_COM_ESPACO)  # baixa a v3, joga, publica a v4
+
+    assert sync_joao.read_manifest()[0].world_version == 4
+
+    # Uma pasta de mundo em cada máquina, não duas — nem no disco, nem na lista.
+    assert [w.name for w in folder_joao.list_worlds()] == [NOME_COM_ESPACO]
+    assert [w.name for w in folder_amigo.list_worlds()] == [NOME_COM_ESPACO]
+    assert [p.name for p in folder_joao.saves_dir.iterdir()] == [PASTA_COM_ESPACO]
+    assert [p.name for p in folder_amigo.saves_dir.iterdir()] == [PASTA_COM_ESPACO]
+
+    # E o mundo do amigo converge para o do João assim que ele busca a v4 —
+    # o progresso das três sessões numa pasta só.
+    sync_amigo.pull(NOME_COM_ESPACO)
+    assert tree(folder_joao.saves_dir / PASTA_COM_ESPACO) == tree(
+        folder_amigo.saves_dir / PASTA_COM_ESPACO
+    )
+
+
+def test_manifesto_antigo_sem_a_pasta_continua_sendo_lido(dois_pcs_nome_com_espaco, hub):
+    """Quem publicou antes do campo existir não pode ficar sem baixar."""
+    (_, sync_joao, _, _), (folder_amigo, sync_amigo, _, _) = dois_pcs_nome_com_espaco
+    sync_joao.init(NOME_COM_ESPACO)
+
+    raw, sha = sync_joao.index.read_json("manifest.json")
+    del raw["save_dir_name"]
+    sync_joao.index.write_json("manifest.json", raw, sha=sha, message="manifesto antigo")
+
+    sync_amigo.pull(NOME_COM_ESPACO)
+    # Sem o campo, cai na grafia conhecida — que é o mesmo resultado.
+    assert (folder_amigo.saves_dir / PASTA_COM_ESPACO).is_dir()
+
+
+# --------------------------------------------------------------------------- #
+# Publicar pela metade
+# --------------------------------------------------------------------------- #
+
+
+def test_publicar_sem_config_e_recusado(joao):
+    """Sem o .ini o pacote sai só com o mapa — e isso já foi parar no GitHub."""
+    folder, sync, _, _ = joao
+    (folder.config_dir() / f"{WORLD}.ini").unlink()
+
+    with pytest.raises(Exception, match="sem as regras"):
+        sync.init(WORLD)
+
+
+def test_hospedar_sem_config_para_antes_de_abrir_o_jogo(joao):
+    """A recusa tem que vir antes do lock e antes do jogo subir."""
+    folder, _, sessao, launcher = joao
+    (folder.config_dir() / f"{WORLD}.ini").unlink()
+
+    with pytest.raises(Exception, match="sem as regras"):
+        sessao.host(WORLD)
+
+    assert launcher.runs == 0

@@ -24,7 +24,7 @@ from ..domain.models import FREE_LOCK, LOCK_STALE_AFTER, Lock, Manifest
 from ..domain.sync_decision import SyncAction
 from ..ports import GameLauncher, ProgressFn, no_progress
 from .mods_service import ModCheck, check_mods
-from .sync_service import SyncService, WorldStatus
+from .sync_service import SyncService, WorldStatus, require_config
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +78,11 @@ class SessionService:
         world = self.folder.find_world(world_name)
         if world is None:
             raise WorldNotFound(f"O mundo '{world_name}' não está neste computador.")
+        # Sem o `.ini` não há lista de mods para conferir, e "nenhum mod exigido"
+        # é indistinguível de "nenhum mod encontrado". Deixar passar aqui seria
+        # abrir o mundo sem os itens da Workshop — o cenário que apaga
+        # construções — achando que estava tudo certo.
+        require_config(world, self.folder)
         return check_mods(world, self.launcher.installed_workshop_ids())
 
     def prepare(self, world_name: str, *, progress: ProgressFn = no_progress) -> WorldStatus:

@@ -76,6 +76,128 @@ def test_pasta_zomboid_vazia_nao_quebra(tmp_path: Path):
 
 
 # --------------------------------------------------------------------------- #
+# Descoberta: nome com espaço e cache do cliente
+# --------------------------------------------------------------------------- #
+#
+# Este bloco é a transcrição de uma pasta Zomboid de verdade. O mundo se chamava
+# "eu , miguel e caio" e aparecia na tela como cinco mundos: o .ini, a pasta do
+# save (que o jogo grafa com underscore), a cópia do lado cliente, e o mesmo
+# para o servertest. Pior que a bagunça: como o app procurava a config pela
+# grafia da pasta, não achava nada, e publicava o mundo sem regras, sem mods e
+# sem o db das contas — em silêncio.
+
+NOME = "eu , miguel e caio"
+PASTA = "eu_,_miguel_e_caio"
+
+
+def _zomboid_como_o_jogo_grava(root: Path) -> Path:
+    """Monta a pasta exatamente como o Project Zomboid deixa no disco."""
+    save = root / "Saves" / "Multiplayer" / PASTA
+    save.mkdir(parents=True)
+    (save / "map_0_0.bin").write_bytes(b"mundo")
+    (save / "players.db").write_bytes(b"SQLite format 3\x00")
+
+    # A pasta do lado cliente, criada ao entrar no próprio servidor.
+    cache = root / "Saves" / "Multiplayer" / f"{PASTA}_player"
+    cache.mkdir(parents=True)
+    (cache / "serverid.dat").write_bytes(b"\x00\x92\x05\xf2")
+    (cache / "map_symbols.bin").write_bytes(b"marcas do jogador")
+
+    server = root / "Server"
+    server.mkdir(parents=True)
+    (server / f"{NOME}.ini").write_text(
+        "WorkshopItems=2392709985;1299328280\nMods=Brita\n", encoding="utf-8"
+    )
+    (server / f"{NOME}_SandboxVars.lua").write_text("SandboxVars = {}\n", encoding="utf-8")
+
+    db = root / "db"
+    db.mkdir(parents=True)
+    (db / f"{NOME}.db").write_bytes(b"SQLite format 3\x00")
+    return root
+
+
+def test_o_mundo_com_espaco_no_nome_e_um_so(tmp_path: Path):
+    """O jogo grafa a pasta com underscore e o .ini com espaço. É o mesmo mundo."""
+    folder = ZomboidFolder(_zomboid_como_o_jogo_grava(tmp_path / "Zomboid"))
+    worlds = folder.list_worlds()
+
+    assert [w.name for w in worlds] == [NOME]
+    assert worlds[0].save_dir.name == PASTA
+
+
+def test_a_config_e_o_db_sao_encontrados_apesar_da_grafia(tmp_path: Path):
+    """O que fazia o pacote sair pela metade sem ninguém perceber."""
+    folder = ZomboidFolder(_zomboid_como_o_jogo_grava(tmp_path / "Zomboid"))
+    world = folder.list_worlds()[0]
+
+    assert world.ini_path is not None
+    assert world.accounts_db_path is not None
+    assert world.is_hostable
+    # E, o mais importante, a lista de mods deixa de vir vazia — era ela que
+    # fazia a trava do "não hospedar sem os mods" passar batido.
+    assert world.workshop_items == ("2392709985", "1299328280")
+    assert len(world.config_files()) == 2
+
+
+def test_a_pasta_do_lado_cliente_nao_e_um_mundo(tmp_path: Path):
+    folder = ZomboidFolder(_zomboid_como_o_jogo_grava(tmp_path / "Zomboid"))
+    assert [w.name for w in folder.list_worlds()] == [NOME]
+
+
+def test_o_cache_e_reconhecido_pelo_conteudo_nao_pelo_sufixo(tmp_path: Path):
+    """Quem entra num servidor alheio recebe ``<serverid>_<nome>_player``.
+
+    E nada impede alguém de batizar o mundo de ``base_player``. Por isso a
+    regra olha o ``serverid.dat``, não o fim do nome.
+    """
+    root = tmp_path / "Zomboid"
+    saves = root / "Saves" / "Multiplayer"
+
+    estranho = saves / "76561198_eu_,_miguel_e_caio_player"
+    estranho.mkdir(parents=True)
+    (estranho / "serverid.dat").write_bytes(b"\x01\x02\x03\x04")
+
+    legitimo = saves / "base_player"
+    legitimo.mkdir(parents=True)
+    (legitimo / "players.db").write_bytes(b"SQLite format 3\x00")
+
+    assert [w.name for w in ZomboidFolder(root).list_worlds()] == ["base_player"]
+
+
+def test_o_mundo_e_achado_pelos_dois_nomes(tmp_path: Path):
+    """O ``state.json`` antigo guardou a grafia da pasta; o registro, a do .ini."""
+    folder = ZomboidFolder(_zomboid_como_o_jogo_grava(tmp_path / "Zomboid"))
+
+    pelo_servidor = folder.find_world(NOME)
+    pela_pasta = folder.find_world(PASTA)
+
+    assert pelo_servidor is not None and pela_pasta is not None
+    assert pelo_servidor.name == pela_pasta.name == NOME
+    assert pelo_servidor.save_dir == pela_pasta.save_dir
+
+
+def test_save_sem_config_continua_aparecendo(tmp_path: Path):
+    """Quem apagou o .ini sem apagar o mundo não pode ver o mundo sumir."""
+    root = tmp_path / "Zomboid"
+    orfao = root / "Saves" / "Multiplayer" / "orfao"
+    orfao.mkdir(parents=True)
+    (orfao / "map_0_0.bin").write_bytes(b"x")
+
+    worlds = ZomboidFolder(root).list_worlds()
+    assert [w.name for w in worlds] == ["orfao"]
+    assert worlds[0].save_present
+    assert not worlds[0].is_hostable  # sem .ini, não dá para hospedar
+
+
+def test_onde_instalar_um_mundo_que_ainda_nao_existe(tmp_path: Path):
+    """Baixar um mundo com espaço no nome tem que criar a pasta com underscore."""
+    folder = ZomboidFolder(tmp_path / "Zomboid")
+    assert folder.save_dir_for(NOME).name == PASTA
+    # E o manifesto de quem publicou manda mais que o palpite.
+    assert folder.save_dir_for(NOME, dir_name="grafia_do_outro").name == "grafia_do_outro"
+
+
+# --------------------------------------------------------------------------- #
 # Impressão digital
 # --------------------------------------------------------------------------- #
 

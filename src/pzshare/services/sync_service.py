@@ -150,7 +150,7 @@ class SyncService:
             self.archiver.unpack(downloaded, staging, progress=progress)
 
             progress("Instalando o mundo…", -1.0)
-            self._install(world_name, staging)
+            self._install(world_name, staging, dir_name=manifest.save_dir_name)
 
         world = self.folder.find_world(world_name)
         if world is None:
@@ -179,7 +179,7 @@ class SyncService:
             paths.append(target)
         return paths
 
-    def _install(self, world_name: str, staging: Path) -> None:
+    def _install(self, world_name: str, staging: Path, *, dir_name: str | None = None) -> None:
         """Move ``save/``, ``config/`` e ``db/`` extraídos para os lugares certos.
 
         A troca do save é o único ponto destrutivo do app, então ela é feita por
@@ -187,15 +187,19 @@ class SyncService:
         entrar, e só é apagado depois que o novo já está no lugar. Se a máquina
         cair no meio, o mundo antigo ainda está lá, com nome estranho, mas
         inteiro.
+
+        ``dir_name`` é a pasta que o jogo usou na máquina de quem publicou. Vem
+        do manifesto justamente para que os dois lados não inventem grafias
+        diferentes para o mesmo mundo.
         """
         save_source = staging / layout.SAVE_PREFIX
         if not save_source.is_dir():
             raise PzShareError("O pacote não contém a pasta do save. Ele pode estar corrompido.")
 
-        target = self.folder.save_dir_for(world_name)
+        target = self.folder.save_dir_for(world_name, dir_name=dir_name)
         target.parent.mkdir(parents=True, exist_ok=True)
 
-        retired = target.parent / f"{RETIRED_PREFIX}{world_name}-{_stamp()}"
+        retired = target.parent / f"{RETIRED_PREFIX}{target.name}-{_stamp()}"
         had_previous = target.exists()
         if had_previous:
             target.rename(retired)
@@ -247,6 +251,7 @@ class SyncService:
         world = self.folder.find_world(world_name)
         if world is None or not world.save_present:
             raise WorldNotFound(f"O mundo '{world_name}' não está neste computador.")
+        require_config(world, self.folder)
 
         remote, manifest_sha = self.read_manifest()
         version = next_version(remote)
@@ -278,6 +283,7 @@ class SyncService:
             created_by=self.who(),
             workshop_items=world.workshop_items,
             mods=world.mods,
+            save_dir_name=world.save_dir.name,
         )
 
         progress("Atualizando o log…", -1.0)
@@ -492,6 +498,30 @@ O convite do Steam muda a cada host: quem hospedar precisa mandar um convite nov
         base.mkdir(parents=True, exist_ok=True)
         path = Path(tempfile.mkdtemp(prefix=f"{label}-", dir=base))
         return SyncService._Workspace(path, cleanup=True)
+
+
+def require_config(world: LocalWorld, folder: ZomboidFolder) -> None:
+    """Barra a publicação de um mundo sem o ``.ini``.
+
+    Sem o ``.ini`` o pacote sai só com o mapa: sem as regras do sandbox, sem o
+    ``db`` das contas e — o pior — com a lista de mods vazia, o que faz a trava
+    do "não hospedar sem os mods" passar batido do outro lado. Já aconteceu, em
+    silêncio, porque o app procurava a config pela grafia da pasta do save em
+    vez da do servidor.
+
+    Barrar é melhor que publicar pela metade: um mundo incompleto no repositório
+    parece bom até alguém baixá-lo e perder as construções.
+    """
+    if world.ini_path is not None:
+        return
+    esperado = folder.config_dir() / f"{world.name}.ini"
+    raise PzShareError(
+        f"Não achei a configuração do mundo '{world.name}', então publicar agora "
+        f"deixaria o mundo sem as regras, sem os mods e sem os logins do grupo.\n\n"
+        f"Procurei por:\n{esperado}\n\n"
+        "Abra o mundo uma vez pelo botão Host do Project Zomboid — é isso que "
+        "cria o arquivo — ou aponte a pasta certa em ⚙ Configurações."
+    )
 
 
 def _move_tree(source: Path, target: Path) -> None:

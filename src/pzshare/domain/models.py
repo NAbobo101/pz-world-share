@@ -209,11 +209,22 @@ class Manifest:
     workshop_items: tuple[str, ...] = ()
     mods: tuple[str, ...] = ()
     game_build: str | None = None
+    save_dir_name: str | None = None
+    """A pasta que o jogo usou no computador de quem publicou.
+
+    Não é derivável do ``server_name``: o jogo troca espaço por underscore ao
+    criar a pasta, e o caminho de volta é ambíguo. Sem este campo, cada máquina
+    inventava a sua grafia e o mesmo mundo podia acabar em duas pastas.
+
+    ``None`` nos manifestos publicados antes deste campo existir; quem lê cai
+    na busca por grafia conhecida, que é o que se fazia antes.
+    """
 
     def to_json(self) -> dict[str, Any]:
         return {
             "schema": SCHEMA_VERSION,
             "server_name": self.server_name,
+            "save_dir_name": self.save_dir_name,
             "world_version": self.world_version,
             "release_tag": self.release_tag,
             "archive_sha256": self.archive_sha256,
@@ -242,6 +253,7 @@ class Manifest:
             workshop_items=tuple(raw.get("workshop_items", ())),
             mods=tuple(raw.get("mods", ())),
             game_build=raw.get("game_build"),
+            save_dir_name=raw.get("save_dir_name") or None,
         )
 
 

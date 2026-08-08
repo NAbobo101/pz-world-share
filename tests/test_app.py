@@ -88,6 +88,53 @@ def test_salvar_configuracoes_troca_a_pasta_na_hora(tmp_path: Path):
     assert app.overrides["zomboid_dir"].source is Source.SAVED
 
 
+def test_registro_com_a_grafia_antiga_nao_duplica_o_mundo(tmp_path: Path):
+    """O registro guardou ``eu_,_x`` e o mundo se chama ``eu , x``. É um só.
+
+    Assim gravavam as versões anteriores, que usavam o nome da pasta do save
+    como se fosse o do servidor. Sem reconciliar, o mundo aparecia duas vezes —
+    uma delas como "só na nuvem", sem nunca ter ido para nuvem nenhuma.
+    """
+    nome, pasta = "eu , miguel e caio", "eu_,_miguel_e_caio"
+    zomboid = tmp_path / "Zomboid"
+    build_save(zomboid, name=nome, save_dir_name=pasta)
+
+    registry = WorldRegistry(tmp_path / "worlds.json")
+    registry.link(pasta, "joao/world-share-antigo")
+
+    app = App(
+        zomboid_dir=zomboid,
+        registry=registry,
+        token_store=TokenStoreFalso(),
+        settings_store=SettingsStore(tmp_path / "settings.json"),
+    )
+
+    entradas = app.list_worlds()
+    assert [e.name for e in entradas] == [nome]
+    assert entradas[0].local is not None and entradas[0].local.save_present
+    assert entradas[0].repo == "joao/world-share-antigo"
+
+
+def test_mundo_vinculado_sem_copia_local_continua_na_lista(tmp_path: Path):
+    """O contrário: um vínculo que não corresponde a nada no disco tem que aparecer."""
+    zomboid = tmp_path / "Zomboid"
+    build_save(zomboid)
+
+    registry = WorldRegistry(tmp_path / "worlds.json")
+    registry.link("mundo-do-amigo", "amigo/world-share-mundo-do-amigo")
+
+    app = App(
+        zomboid_dir=zomboid,
+        registry=registry,
+        token_store=TokenStoreFalso(),
+        settings_store=SettingsStore(tmp_path / "settings.json"),
+    )
+
+    entradas = {e.name: e for e in app.list_worlds()}
+    assert set(entradas) == {WORLD, "mundo-do-amigo"}
+    assert entradas["mundo-do-amigo"].local is None
+
+
 def test_a_escolha_sobrevive_a_fechar_o_app(tmp_path: Path):
     outra = tmp_path / "outro-disco" / "Zomboid"
     build_save(outra)
