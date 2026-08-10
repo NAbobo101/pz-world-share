@@ -223,3 +223,10 @@ workflow*: ele constrói e anexa o `.exe` como artefato, sem criar release.
 O build precisa rodar no Windows porque o PyInstaller não faz compilação
 cruzada. Localmente, `pyinstaller pzshare.spec` gera um binário da plataforma em
 que você está — útil para conferir o spec, inútil para distribuir.
+
+
+
+### TODO
+
+buscar uma forma de comprimir os arquivos de forma mais rápida.
+
