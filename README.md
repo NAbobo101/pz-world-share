@@ -61,7 +61,7 @@ pzshare --help     # ou use pela linha de comando
    para o próximo.
 
 Se o app não achar seus mundos ou o jogo — porque o Zomboid está num disco
-secundário, por exemplo — abra **⚙ Configurações** e aponte a pasta. Cada linha
+secundário, por exemplo — abra **Configurações** e aponte a pasta. Cada linha
 valida na hora (quantos mundos achou, se o executável está lá, quantos mods
 você assinou) e o rodapé diz de onde veio cada valor.
 

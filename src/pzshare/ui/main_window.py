@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import sys
 from datetime import UTC, datetime
+from typing import ClassVar
 
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
+    QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -22,10 +24,12 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
     QTextEdit,
+    QToolBar,
     QVBoxLayout,
     QWidget,
 )
@@ -34,6 +38,7 @@ from .. import __version__, layout
 from ..app import App, WorldEntry
 from ..domain.errors import AuthError, GameNotFound, LockHeldError, MissingMods
 from ..domain.sync_decision import SyncAction
+from . import components, icons, theme
 from .dialogs import (
     AddByLinkDialog,
     ConflictDialog,
@@ -43,15 +48,6 @@ from .dialogs import (
 )
 from .settings_dialog import SettingsDialog
 from .workers import JobRunner
-
-BADGES = {
-    SyncAction.IN_SYNC: ("Em dia", "#2e7d32"),
-    SyncAction.PULL: ("Desatualizado", "#ef6c00"),
-    SyncAction.PUSH: ("Falta enviar", "#1565c0"),
-    SyncAction.INIT: ("Nunca publicado", "#6a1b9a"),
-    SyncAction.CONFLICT: ("Conflito", "#c62828"),
-    SyncAction.NOTHING: ("Vazio", "#616161"),
-}
 
 
 def _human(size: int) -> str:
@@ -74,7 +70,7 @@ def _br_datetime(iso: str) -> str:
 
 
 def _onde_esta(entrada: WorldEntry) -> str:
-    """A coluna "Onde está", sem prometer o que não foi verificado.
+    """"Onde está" o mundo, sem prometer o que não foi verificado.
 
     Dizia "Só na nuvem" para tudo que não tinha save no disco — mas a lista é
     montada sem tocar na rede, então isso era palpite. Um mundo cuja config
@@ -90,12 +86,22 @@ def _onde_esta(entrada: WorldEntry) -> str:
     return "Só a config, sem o mundo"
 
 
+def _onde_esta_tom(entrada: WorldEntry) -> str:
+    """A cor do selo de "onde está". Verde só para o que está mesmo aqui."""
+    if entrada.local and entrada.local.save_present:
+        return "ok"
+    return "info" if entrada.is_linked else "neutral"
+
+
 def _tidy_table(table: QTableWidget, *, stretch_last: bool = False) -> None:
     """Ajustes que toda tabela do app quer: sem numeração à esquerda, sem edição,
     e colunas largas o bastante para o texto não quebrar em duas linhas."""
     table.verticalHeader().setVisible(False)
     table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+    # Linha zebrada fica ligada, mas a cor vem do token (`alternate-background-color`
+    # na folha): a que o estilo escolhe sozinho some no escuro.
     table.setAlternatingRowColors(True)
+    table.setShowGrid(False)
     header = table.horizontalHeader()
     header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
     header.setStretchLastSection(stretch_last)
@@ -107,77 +113,121 @@ def _tidy_table(table: QTableWidget, *, stretch_last: bool = False) -> None:
 
 
 class WorldListPage(QWidget):
+    """Os mundos deste computador, um cartão cada.
+
+    Era uma tabela de três colunas. Para o punhado de mundos que uma pessoa tem,
+    a tabela gastava a altura com cabeçalho e grade, dava ao nome — a única coisa
+    pela qual se procura — o mesmo peso do resto, e ainda exigia selecionar a
+    linha antes de apertar *Abrir*. O cartão abre no clique.
+    """
+
     def __init__(self, window: MainWindow) -> None:
         super().__init__()
         self.window = window
 
         layout = QVBoxLayout(self)
-        titulo = QLabel("Seus mundos")
-        fonte = titulo.font()
-        fonte.setPointSize(fonte.pointSize() + 6)
-        fonte.setBold(True)
-        titulo.setFont(fonte)
-        layout.addWidget(titulo)
+        layout.setContentsMargins(20, 20, 20, 20)
+        layout.setSpacing(14)
 
-        self.table = QTableWidget(0, 3)
-        self.table.setHorizontalHeaderLabels(["Mundo", "Onde está", "Repositório"])
-        _tidy_table(self.table, stretch_last=True)
-        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.table.itemDoubleClicked.connect(lambda _: self._open_selected())
-        layout.addWidget(self.table)
-
-        botoes = QHBoxLayout()
-        self.open_button = QPushButton("Abrir")
-        self.open_button.clicked.connect(self._open_selected)
-        botoes.addWidget(self.open_button)
-
-        adicionar = QPushButton("Adicionar por link do GitHub…")
+        self.header = components.PageHeader("Seus mundos", parent=self)
+        adicionar = QPushButton("Adicionar por link…", self)
+        icons.decorate(adicionar, "link")
         adicionar.clicked.connect(self.window.add_by_link)
-        botoes.addWidget(adicionar)
+        self.header.trailing.addWidget(adicionar)
 
         # Também está no menu Ferramentas, mas ninguém procura menu quando o
         # jogo não é detectado — e é exatamente essa a hora de achar isto aqui.
-        self.settings_button = QPushButton("⚙ Configurações")
+        self.settings_button = QPushButton("Configurações", self)
+        icons.decorate(self.settings_button, "gear")
         self.settings_button.clicked.connect(self.window.open_settings)
-        botoes.addWidget(self.settings_button)
+        self.header.trailing.addWidget(self.settings_button)
 
-        botoes.addStretch()
-        atualizar = QPushButton("Atualizar lista")
-        atualizar.clicked.connect(self.refresh)
-        botoes.addWidget(atualizar)
-        layout.addLayout(botoes)
+        self.refresh_button = QPushButton("", self)
+        self.refresh_button.setToolTip("Atualizar a lista")
+        icons.decorate(self.refresh_button, "refresh", only=True)
+        self.refresh_button.clicked.connect(self.refresh)
+        self.header.trailing.addWidget(self.refresh_button)
+        layout.addWidget(self.header)
 
-        self.hint = QLabel("")
-        self.hint.setWordWrap(True)
-        layout.addWidget(self.hint)
+        self.scroll = QScrollArea(self)
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        interior = QWidget()
+        self._cards_layout = QVBoxLayout(interior)
+        self._cards_layout.setContentsMargins(0, 0, 0, 0)
+        self._cards_layout.setSpacing(10)
+        self._cards_layout.addStretch()
+        self.scroll.setWidget(interior)
+        layout.addWidget(self.scroll, 1)
 
+        self.empty_state = components.EmptyState(
+            "globe",
+            "Nenhum mundo por aqui",
+            "",
+            cta_text="Adicionar por link do GitHub…",
+            parent=self,
+        )
+        self.empty_state.triggered.connect(self.window.add_by_link)
+        # `hint` é o corpo do estado vazio: é lá que a explicação de "não achei
+        # nada" mora agora, e é de lá que ela é lida.
+        self.hint = self.empty_state.body
+        layout.addWidget(self.empty_state, 1)
+
+        self.note = components.muted("", parent=self)
+        layout.addWidget(self.note)
+
+        self.cards: list[components.WorldCard] = []
         self._entries: list[WorldEntry] = []
 
     def refresh(self) -> None:
         self._entries = self.window.app.list_worlds()
-        self.table.setRowCount(len(self._entries))
-        for linha, entrada in enumerate(self._entries):
-            onde = _onde_esta(entrada)
-            for coluna, texto in enumerate(
-                (entrada.name, onde, entrada.repo or "— não vinculado —")
-            ):
-                self.table.setItem(linha, coluna, QTableWidgetItem(texto))
 
-        if not self._entries:
+        for cartao in self.cards:
+            self._cards_layout.removeWidget(cartao)
+            cartao.setParent(None)
+            cartao.deleteLater()
+        self.cards = []
+
+        for entrada in self._entries:
+            cartao = components.WorldCard(entrada, self)
+            cartao.set_where(_onde_esta(entrada), _onde_esta_tom(entrada))
+            cartao.set_repo(entrada.repo or "— não vinculado —")
+            cartao.activated.connect(self.window.open_world)
+            self._cards_layout.insertWidget(len(self.cards), cartao)
+            self.cards.append(cartao)
+
+        vazio = not self._entries
+        self.empty_state.setVisible(vazio)
+        self.scroll.setVisible(not vazio)
+
+        if vazio:
             self.hint.setText(
                 f"Nenhum mundo encontrado em {self.window.app.folder.base}.\n"
                 "Crie um mundo pelo botão Host do Project Zomboid, ou adicione o "
                 "repositório de um amigo pelo link."
             )
+            self.note.setText("")
         else:
-            self.hint.setText(
+            self.note.setText(
                 "A situação de cada mundo (em dia, desatualizado, conflito) é consultada "
                 "ao abri-lo — assim a lista carrega sem esperar a rede."
             )
 
+    def row_texts(self, index: int) -> tuple[str, str, str]:
+        """Os três textos de um cartão: nome, onde está e repositório.
+
+        Existe para os testes não precisarem conhecer a árvore de widgets — o
+        que mudaria de novo no próximo ajuste de layout.
+        """
+        cartao = self.cards[index]
+        return cartao.name_label.text(), cartao.chip.text(), cartao.repo_label.text()
+
     def selected(self) -> WorldEntry | None:
-        linha = self.table.currentRow()
-        return self._entries[linha] if 0 <= linha < len(self._entries) else None
+        """O mundo do cartão em foco, se algum estiver."""
+        for cartao in self.cards:
+            if cartao.hasFocus():
+                return cartao.entry
+        return self._entries[0] if len(self._entries) == 1 else None
 
     def _open_selected(self) -> None:
         entrada = self.selected()
@@ -191,6 +241,22 @@ class WorldListPage(QWidget):
 
 
 class WorldDetailPage(QWidget):
+    """O que está acontecendo com um mundo, e o que fazer a respeito.
+
+    Isto era um parágrafo de quatro linhas num rótulo só: o motivo do plano, o
+    repositório, o que há na nuvem e o aviso de lock, todos com o mesmo peso.
+    Agora cada um tem a forma do que é — frase, link, grade de números e alerta —
+    e os dois botões deixaram de disputar atenção: o que faz sentido no estado
+    atual é o único preenchido.
+    """
+
+    SYNC_LABELS: ClassVar[dict[SyncAction, str]] = {
+        SyncAction.PULL: "Baixar a versão do grupo",
+        SyncAction.PUSH: "Enviar o meu progresso",
+        SyncAction.INIT: "Publicar no GitHub",
+        SyncAction.CONFLICT: "Resolver conflito…",
+    }
+
     def __init__(self, window: MainWindow) -> None:
         super().__init__()
         self.window = window
@@ -198,111 +264,151 @@ class WorldDetailPage(QWidget):
         self.status = None
         self.interrupted = None
 
-        layout = QVBoxLayout(self)
+        fora = QVBoxLayout(self)
+        fora.setContentsMargins(0, 0, 0, 0)
+        fora.setSpacing(0)
 
-        topo = QHBoxLayout()
-        voltar = QPushButton("< Mundos")
-        voltar.clicked.connect(window.show_list)
-        topo.addWidget(voltar)
-        self.title = QLabel("")
-        fonte = self.title.font()
-        fonte.setPointSize(fonte.pointSize() + 6)
-        fonte.setBold(True)
-        self.title.setFont(fonte)
-        topo.addWidget(self.title)
-        topo.addStretch()
-        layout.addLayout(topo)
+        # A página rola: com a grade de fatos, dois alertas, a seção de mods e o
+        # histórico, 700 px de janela acabam antes do conteúdo.
+        self.scroll = QScrollArea(self)
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        miolo = QWidget()
+        layout = QVBoxLayout(miolo)
+        layout.setContentsMargins(20, 20, 20, 20)
+        layout.setSpacing(14)
+        self.scroll.setWidget(miolo)
+        fora.addWidget(self.scroll)
 
-        self.badge = QLabel("")
-        self.badge.setTextFormat(Qt.TextFormat.RichText)
-        layout.addWidget(self.badge)
+        self.header = components.PageHeader("", back=True, parent=miolo)
+        self.header.back_clicked.connect(window.show_list)
+        self.title = self.header.title
+        self.badge = self.header.chip
+        layout.addWidget(self.header)
 
-        self.summary = QLabel("")
-        self.summary.setWordWrap(True)
-        layout.addWidget(self.summary)
+        self.reason = QLabel("", miolo)
+        self.reason.setWordWrap(True)
+        self.reason.setFont(theme.font_for("h2"))
+        layout.addWidget(self.reason)
 
-        # Banner de sessão interrompida: aparece quando o lock é nosso e há
-        # progresso que nunca subiu — ou seja, quando o app morreu no meio.
-        self.resume_box = QWidget()
-        resume_layout = QHBoxLayout(self.resume_box)
-        resume_layout.setContentsMargins(8, 8, 8, 8)
-        self.resume_box.setStyleSheet(
-            "background: #fff3e0; border: 1px solid #ef6c00; border-radius: 6px;"
+        # -- alertas: sessão pendente e mundo ocupado ---------------------- #
+        self.resume_box = components.AlertBanner(
+            tone="warn", action_text="Publicar e liberar o mundo", parent=miolo
         )
-        self.resume_label = QLabel("")
-        self.resume_label.setWordWrap(True)
-        resume_layout.addWidget(self.resume_label, 1)
-        self.resume_button = QPushButton("Publicar e liberar o mundo")
+        self.resume_label = self.resume_box.label
+        self.resume_button = self.resume_box.button
         self.resume_button.clicked.connect(self.window.resume_current)
-        resume_layout.addWidget(self.resume_button)
         self.resume_box.setVisible(False)
         layout.addWidget(self.resume_box)
 
-        layout.addWidget(QLabel("Mods da Workshop exigidos:"))
-        self.mods = QListWidget()
-        self.mods.setMaximumHeight(90)
-        layout.addWidget(self.mods)
+        self.lock_banner = components.AlertBanner(tone="warn", parent=miolo)
+        self.lock_banner.setVisible(False)
+        layout.addWidget(self.lock_banner)
 
-        layout.addWidget(QLabel("Histórico de sessões:"))
-        self.sessions = QTableWidget(0, 5)
+        # -- o que há na nuvem --------------------------------------------- #
+        self.facts_card = components.Card(miolo)
+        self.facts_card.body.addWidget(components.SectionHeader("No GitHub"))
+        self.facts = components.FactGrid(self.facts_card)
+        self.facts_card.body.addWidget(self.facts)
+        self.facts_empty = components.muted("", small=False, parent=self.facts_card)
+        self.facts_card.body.addWidget(self.facts_empty)
+        layout.addWidget(self.facts_card)
+
+        # -- ações ---------------------------------------------------------- #
+        acoes = QHBoxLayout()
+        acoes.setSpacing(10)
+        self.sync_button = QPushButton("Sincronizar", miolo)
+        self.sync_button.clicked.connect(self.window.sync_current)
+        acoes.addWidget(self.sync_button)
+
+        self.host_button = QPushButton("Hospedar sessão", miolo)
+        self.host_button.clicked.connect(self.window.host_current)
+        acoes.addWidget(self.host_button)
+        acoes.addStretch()
+        layout.addLayout(acoes)
+
+        # Os ícones destes dois dependem do peso (o do botão primário vai na cor
+        # de cima do acento), então quem os recalcula é o `_show_actions`. Numa
+        # troca de tema é ele que roda de novo — `icons.decorate` não serve aqui,
+        # porque fixaria um papel só.
+        theme.instance().changed.connect(self._repaint_actions)
+
+        # -- mods: fechado, porque no caso normal não há o que fazer -------- #
+        self.mods_section = components.CollapsibleSection(
+            "Mods da Workshop exigidos", expanded=False, parent=miolo
+        )
+        self.mods = QListWidget(self.mods_section)
+        self.mods.setMaximumHeight(140)
+        self.mods_section.body.addWidget(self.mods)
+        layout.addWidget(self.mods_section)
+
+        # -- histórico ------------------------------------------------------ #
+        historico = components.Card(miolo)
+        historico.body.addWidget(components.SectionHeader("Histórico de sessões"))
+        self.sessions = QTableWidget(0, 5, historico)
         self.sessions.setHorizontalHeaderLabels(
             ["Versão", "Host", "Início", "Duração", "Tamanho"]
         )
         _tidy_table(self.sessions, stretch_last=True)
-        layout.addWidget(self.sessions)
+        self.sessions.setMinimumHeight(180)
+        historico.body.addWidget(self.sessions)
+        layout.addWidget(historico)
+        layout.addStretch()
 
-        botoes = QHBoxLayout()
-        self.sync_button = QPushButton("Sincronizar")
-        self.sync_button.clicked.connect(self.window.sync_current)
-        botoes.addWidget(self.sync_button)
-
-        self.host_button = QPushButton("Hospedar sessão")
-        self.host_button.clicked.connect(self.window.host_current)
-        botoes.addWidget(self.host_button)
-        botoes.addStretch()
-
-        self.unlink_button = QPushButton("Desvincular do repositório")
+        # Desvincular é destrutivo em aparência (não apaga nada, mas é o que a
+        # pessoa teme) e raro. Ao lado de Hospedar, era um clique errado à
+        # espera; aqui embaixo, discreto, continua a um clique de distância.
+        rodape = QHBoxLayout()
+        rodape.addStretch()
+        self.unlink_button = QPushButton("Desvincular do repositório", miolo)
+        components.set_variant(self.unlink_button, "ghost-danger")
+        icons.decorate(self.unlink_button, "unlink", role="muted")
         self.unlink_button.clicked.connect(self.window.unlink_current)
-        botoes.addWidget(self.unlink_button)
-        layout.addLayout(botoes)
+        rodape.addWidget(self.unlink_button)
+        layout.addLayout(rodape)
+
+    # ---------------------------------------------------------------- #
+
+    def set_loading(self) -> None:
+        """Enquanto o GitHub não responde. Limpa o que era do mundo anterior."""
+        self.reason.setText("Consultando o GitHub…")
+        self.badge.setVisible(False)
+        self.header.set_link("", "")
+        self.facts.clear()
+        self.facts_empty.setText("")
+        self.resume_box.setVisible(False)
+        self.lock_banner.setVisible(False)
+        self.mods.clear()
+        self.sessions.setRowCount(0)
 
     def show_status(self, status, sessions: list[dict], interrupted=None) -> None:
         self.status = status
         self.interrupted = interrupted
         self.title.setText(status.name)
+        self.header.set_link(status.repo, f"https://github.com/{status.repo}")
 
-        if interrupted is not None and interrupted.has_unpublished_progress:
+        pendente = interrupted is not None and interrupted.has_unpublished_progress
+        if pendente:
             self.resume_label.setText(
                 f"<b>Você tem uma sessão pendente neste mundo.</b><br>"
                 f"O mundo está travado em seu nome desde "
                 f"{interrupted.lock.since:%d/%m %H:%M UTC} e há progresso que nunca "
                 f"chegou ao GitHub. Enquanto isso, ninguém do grupo consegue hospedar."
             )
-            self.resume_label.setTextFormat(Qt.TextFormat.RichText)
-        self.resume_box.setVisible(
-            interrupted is not None and interrupted.has_unpublished_progress
-        )
+        self.resume_box.setVisible(pendente)
 
-        rotulo, cor = BADGES[status.plan.action]
-        self.badge.setText(
-            f'<span style="background:{cor};color:white;padding:3px 10px;'
-            f'border-radius:9px;">{rotulo}</span>'
-        )
+        self.badge.setVisible(True)
+        self.badge.set_action(status.plan.action)
+        self.reason.setText(status.plan.reason)
 
-        linhas = [status.plan.reason, f"Repositório: {status.repo}"]
-        if status.manifest:
-            m = status.manifest
-            linhas.append(
-                f"Na nuvem: versão {m.world_version}, publicada por {m.created_by} "
-                f"em {m.created_at:%d/%m/%Y %H:%M UTC} — "
-                f"{_human(m.uncompressed_bytes)} em {m.file_count} arquivos."
-            )
         if status.lock:
-            linhas.append(
-                f"⚠ {status.lock.holder} está hospedando desde "
-                f"{status.lock.since:%d/%m %H:%M UTC}."
+            self.lock_banner.set_text(
+                f"<b>{status.lock.holder}</b> está hospedando desde "
+                f"{status.lock.since:%d/%m %H:%M UTC}. Espere essa sessão terminar."
             )
-        self.summary.setText("\n".join(linhas))
+        self.lock_banner.setVisible(bool(status.lock))
+
+        self._show_facts(status)
 
         self.mods.clear()
         exigidos = (
@@ -312,6 +418,7 @@ class WorldDetailPage(QWidget):
         )
         for item in exigidos or ("(nenhum)",):
             self.mods.addItem(str(item))
+        self.mods_section.set_count(len(exigidos or ()))
 
         self.sessions.setRowCount(len(sessions))
         for linha, sessao in enumerate(sessions):
@@ -326,18 +433,64 @@ class WorldDetailPage(QWidget):
             for coluna, texto in enumerate(valores):
                 self.sessions.setItem(linha, coluna, QTableWidgetItem(texto))
 
-        acao = status.plan.action
-        self.sync_button.setEnabled(acao is not SyncAction.IN_SYNC)
-        self.sync_button.setText(
-            {
-                SyncAction.PULL: "Baixar a versão do grupo",
-                SyncAction.PUSH: "Enviar o meu progresso",
-                SyncAction.INIT: "Publicar no GitHub",
-                SyncAction.CONFLICT: "Resolver conflito…",
-            }.get(acao, "Sincronizar")
+        self._show_actions(status)
+
+    def _show_facts(self, status) -> None:
+        if not status.manifest:
+            self.facts.clear()
+            self.facts_empty.setText(
+                "Nada publicado ainda. Ao enviar pela primeira vez, o mundo vira uma "
+                "release neste repositório e o grupo passa a poder baixá-lo."
+            )
+            self.facts_empty.setVisible(True)
+            return
+
+        m = status.manifest
+        self.facts_empty.setVisible(False)
+        self.facts.set_facts(
+            [
+                ("Versão na nuvem", str(m.world_version)),
+                ("Sua versão", str(status.plan.local_version or "—")),
+                ("Publicada por", m.created_by),
+                ("Quando", f"{m.created_at:%d/%m/%Y %H:%M UTC}"),
+                ("Tamanho", _human(m.uncompressed_bytes)),
+                ("Arquivos", f"{m.file_count:,}".replace(",", ".")),
+            ]
         )
+
+    def _repaint_actions(self) -> None:
+        """O tema mudou; os ícones dos botões guardam a cor do esquema antigo."""
+        if self.status is not None:
+            self._show_actions(self.status)
+
+    def _show_actions(self, status) -> None:
+        """Qual botão é o principal depende do estado — e é a única coisa que
+        separa "o que eu faço agora?" de dois botões idênticos lado a lado."""
+        acao = status.plan.action
+
+        self.sync_button.setEnabled(acao is not SyncAction.IN_SYNC)
+        self.sync_button.setText(self.SYNC_LABELS.get(acao, "Sincronizar"))
         self.host_button.setEnabled(
             acao is not SyncAction.NOTHING and not (status.lock and acao is SyncAction.CONFLICT)
+        )
+
+        # Com o mundo em dia não há o que sincronizar: hospedar é o que resta.
+        # Em qualquer outro estado, sincronizar vem antes de jogar.
+        principal = self.host_button if acao is SyncAction.IN_SYNC else self.sync_button
+        secundario = self.host_button if principal is self.sync_button else self.sync_button
+        components.set_variant(principal, "primary")
+        components.set_variant(secundario, "secondary")
+
+        # A ordem dos botões nunca muda — só o peso. Trocá-los de lugar entre
+        # dois refreshes moveria o botão de baixo do cursor de quem já ia clicar.
+        nome = components.ACTION_ICONS.get(acao)
+        if nome:
+            self.sync_button.setIcon(icons.icon(nome, role="on_accent" if principal
+                                                is self.sync_button else "text"))
+        else:
+            self.sync_button.setIcon(icons.icon("refresh", role="muted"))
+        self.host_button.setIcon(
+            icons.icon("play", role="on_accent" if principal is self.host_button else "text")
         )
 
 
@@ -347,45 +500,80 @@ class WorldDetailPage(QWidget):
 
 
 class SessionPage(QWidget):
+    """A tela de esperar.
+
+    Enquanto o mundo sobe não há nada a fazer além de esperar, então a tela toda
+    responde a uma pergunta só: *em que pé está?*. O cronômetro e a etapa atual
+    ficam grandes e no meio; o log, que é ruído no caso normal e a única coisa
+    que importa no caso ruim, fica atrás de *Detalhes* e se abre sozinho quando
+    dá errado.
+    """
+
     def __init__(self, window: MainWindow) -> None:
         super().__init__()
         self.window = window
         self._started: datetime | None = None
 
         layout = QVBoxLayout(self)
-        self.title = QLabel("Sessão em andamento")
-        fonte = self.title.font()
-        fonte.setPointSize(fonte.pointSize() + 6)
-        fonte.setBold(True)
-        self.title.setFont(fonte)
+        layout.setContentsMargins(20, 20, 20, 20)
+        layout.setSpacing(14)
+
+        self.title = components.heading("Sessão em andamento", "h1", self)
         layout.addWidget(self.title)
 
-        self.elapsed = QLabel("")
-        layout.addWidget(self.elapsed)
+        # -- o miolo: cronômetro, etapa e barra ---------------------------- #
+        painel = components.Card(self, padding=24, spacing=10)
 
-        self.step = QLabel("Preparando…")
+        self.elapsed = QLabel("00:00:00", painel)
+        self.elapsed.setFont(theme.mono_font(theme.TYPE_SCALE["fs_display"]))
+        self.elapsed.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        painel.body.addWidget(self.elapsed)
+
+        legenda = components.muted("tempo de sessão", parent=painel)
+        legenda.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        painel.body.addWidget(legenda)
+
+        self.step = QLabel("Preparando…", painel)
         self.step.setWordWrap(True)
-        layout.addWidget(self.step)
+        self.step.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.step.setFont(theme.font_for("h2"))
+        painel.body.addSpacing(6)
+        painel.body.addWidget(self.step)
 
-        self.bar = QProgressBar()
+        self.bar = QProgressBar(painel)
         self.bar.setRange(0, 0)  # indeterminado até haver fração
-        layout.addWidget(self.bar)
+        painel.body.addWidget(self.bar)
+        layout.addWidget(painel)
 
-        self.log = QTextEdit()
-        self.log.setReadOnly(True)
-        layout.addWidget(self.log)
-
-        self.aviso = QLabel(
-            "Não feche esta janela enquanto o mundo estiver subindo: o backup ainda "
-            "não chegou ao GitHub e o mundo continua travado em seu nome."
+        self.aviso = components.AlertBanner(
+            tone="warn",
+            text=(
+                "<b>Não feche esta janela enquanto o mundo estiver subindo.</b><br>"
+                "O backup ainda não chegou ao GitHub e o mundo continua travado em "
+                "seu nome — ninguém do grupo consegue hospedar até ele voltar."
+            ),
+            parent=self,
         )
-        self.aviso.setWordWrap(True)
         layout.addWidget(self.aviso)
 
+        # O log só interessa quando algo deu errado. Fora isso, é uma caixa
+        # grande de texto técnico entre a pessoa e o que ela quer saber.
+        self.details = components.CollapsibleSection("Detalhes", expanded=False, parent=self)
+        self.log = QTextEdit(self.details)
+        self.log.setReadOnly(True)
+        self.log.setMinimumHeight(160)
+        self.details.body.addWidget(self.log)
+        layout.addWidget(self.details)
+        layout.addStretch()
+
+        rodape = QHBoxLayout()
+        rodape.addStretch()
         self.back_button = QPushButton("Voltar")
         self.back_button.setEnabled(False)
         self.back_button.clicked.connect(window.show_list)
-        layout.addWidget(self.back_button)
+        components.set_variant(self.back_button, "secondary")
+        rodape.addWidget(self.back_button)
+        layout.addLayout(rodape)
 
         self._timer = QTimer(self)
         self._timer.setInterval(1000)
@@ -395,14 +583,22 @@ class SessionPage(QWidget):
         self.title.setText(f"Sessão em andamento — {world_name}")
         self.log.clear()
         self.step.setText("Preparando…")
+        self.elapsed.setText("00:00:00")
         self.bar.setRange(0, 0)
         self.back_button.setEnabled(False)
+        components.set_variant(self.back_button, "secondary")
+        self.details.set_expanded(False)
+        self.aviso.setVisible(True)
         self._started = datetime.now(UTC)
         self._timer.start()
 
     def end(self) -> None:
         self._timer.stop()
         self.back_button.setEnabled(True)
+        # Acabou: o aviso de não fechar deixa de valer, e voltar passa a ser a
+        # única coisa que resta fazer.
+        self.aviso.setVisible(False)
+        components.set_variant(self.back_button, "primary")
         self.bar.setRange(0, 100)
         self.bar.setValue(100)
 
@@ -416,13 +612,17 @@ class SessionPage(QWidget):
         if fraction < 0 or fraction >= 1.0:
             self.log.append(label)
 
+    def show_details(self) -> None:
+        """Abre o log. Chamado quando a sessão termina mal — é a hora em que ele
+        deixa de ser ruído e vira a única coisa que interessa."""
+        self.details.set_expanded(True)
+
     def _tick(self) -> None:
         if self._started is None:
             return
         segundos = int((datetime.now(UTC) - self._started).total_seconds())
         self.elapsed.setText(
-            f"Tempo de sessão: {segundos // 3600:02d}:"
-            f"{segundos // 60 % 60:02d}:{segundos % 60:02d}"
+            f"{segundos // 3600:02d}:{segundos // 60 % 60:02d}:{segundos % 60:02d}"
         )
 
 
@@ -447,12 +647,67 @@ class MainWindow(QMainWindow):
         self.session_page = SessionPage(self)
         for page in (self.list_page, self.detail_page, self.session_page):
             self.stack.addWidget(page)
-        self.setCentralWidget(self.stack)
 
+        self.setCentralWidget(self.stack)
+        self._build_header()
         self._build_menu()
         self.statusBar().showMessage("Pronto.")
         self.list_page.refresh()
         QTimer.singleShot(0, self._ensure_signed_in)
+
+    # -- cabeçalho ---------------------------------------------------------- #
+
+    def _build_header(self) -> None:
+        """A faixa de identidade da janela.
+
+        O menu continua onde estava — quem já sabe onde as coisas ficam não
+        perde o caminho. O que esta faixa resolve é o estado da conta: ele vivia
+        dentro de *Conta*, desabilitado, e a pergunta "estou conectado?" só tinha
+        resposta para quem pensasse em abrir um menu para descobrir.
+
+        Vai numa ``QToolBar`` — a área de topo que o ``QMainWindow`` já tem — e
+        não num widget embrulhando o ``QStackedWidget``. O embrulho custou caro:
+        com uma camada a mais entre a janela e a pilha, destruir a janela passava
+        a estourar violação de acesso dentro do coletor, porque cada página
+        guarda uma referência de volta para a janela e o PySide6 libera esse
+        ciclo duas vezes. Com a pilha de volta como widget central direto, o
+        problema some — e a barra é onde uma faixa dessas mora em Qt, de todo
+        jeito.
+        """
+        self.toolbar = QToolBar("Cabeçalho", self)
+        self.toolbar.setMovable(False)
+        self.toolbar.setFloatable(False)
+        self.toolbar.setContextMenuPolicy(Qt.ContextMenuPolicy.PreventContextMenu)
+
+        barra = QFrame(self.toolbar)
+        barra.setObjectName("AppHeader")
+        linha = QHBoxLayout(barra)
+        linha.setContentsMargins(20, 10, 20, 10)
+        linha.setSpacing(10)
+
+        marca = QLabel(barra)
+        marca.setPixmap(icons.pixmap("logo", theme.tokens().accent, 22))
+        linha.addWidget(marca)
+
+        nome = QLabel("PZ World Share", barra)
+        nome.setFont(theme.font_for("h2"))
+        linha.addWidget(nome)
+        linha.addWidget(components.muted(f"v{__version__}", parent=barra))
+        linha.addStretch()
+
+        self.header_account = components.muted("", parent=barra)
+        self.header_account.setWordWrap(False)
+        linha.addWidget(self.header_account)
+
+        pasta = QPushButton("", barra)
+        pasta.setToolTip("Abrir a pasta Zomboid")
+        components.set_variant(pasta, "ghost")
+        icons.decorate(pasta, "folder-open", role="muted", only=True)
+        pasta.clicked.connect(self._open_zomboid_dir)
+        linha.addWidget(pasta)
+
+        self.toolbar.addWidget(barra)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.toolbar)
 
     # -- menu -------------------------------------------------------------- #
 
@@ -469,9 +724,14 @@ class MainWindow(QMainWindow):
         self.sign_out_action.triggered.connect(self.sign_out)
 
         ferramentas = barra.addMenu("&Ferramentas")
-        ferramentas.addAction("Configurações…").triggered.connect(self.open_settings)
-        ferramentas.addAction("Adicionar mundo por link…").triggered.connect(self.add_by_link)
-        ferramentas.addAction("Abrir a pasta Zomboid").triggered.connect(self._open_zomboid_dir)
+        for rotulo, icone, acao in (
+            ("Configurações…", "gear", self.open_settings),
+            ("Adicionar mundo por link…", "link", self.add_by_link),
+            ("Abrir a pasta Zomboid", "folder-open", self._open_zomboid_dir),
+        ):
+            item = ferramentas.addAction(rotulo)
+            item.setIcon(icons.icon(icone, role="muted"))
+            item.triggered.connect(acao)
 
         ajuda = barra.addMenu("A&juda")
         ajuda.addAction("Sobre").triggered.connect(self._show_about)
@@ -480,11 +740,13 @@ class MainWindow(QMainWindow):
 
     def _refresh_account_menu(self, login: str | None = None) -> None:
         conectado = login or ("…" if self.app.is_signed_in else None)
-        self.account_action.setText(
-            f"Conectado como {conectado}" if conectado else "Não conectado"
-        )
+        texto = f"Conectado como {conectado}" if conectado else "Não conectado"
+        self.account_action.setText(texto)
         self.sign_in_action.setEnabled(not self.app.is_signed_in)
         self.sign_out_action.setEnabled(self.app.is_signed_in)
+        # A mesma informação, agora à vista: o menu continua sendo o lugar de
+        # *fazer* (entrar, sair), e o cabeçalho o de *saber*.
+        self.header_account.setText(texto)
 
     def sign_out(self) -> None:
         self.app.sign_out()
@@ -529,7 +791,7 @@ class MainWindow(QMainWindow):
         self.current = entry
         self.stack.setCurrentWidget(self.detail_page)
         self.detail_page.title.setText(entry.name)
-        self.detail_page.summary.setText("Consultando o GitHub…")
+        self.detail_page.set_loading()
         self._load_status()
 
     # -- login ------------------------------------------------------------- #
@@ -775,6 +1037,9 @@ class MainWindow(QMainWindow):
     def _session_failed(self, mensagem: str, erro: Exception) -> None:
         self.session_page.end()
         self.session_page.log.append(f"⚠ {mensagem}")
+        # Deu errado: o log deixa de ser detalhe e passa a ser o que a pessoa
+        # precisa ler (e copiar, se for pedir ajuda).
+        self.session_page.show_details()
         if isinstance(erro, MissingMods):
             MissingModsDialog(erro_check(erro), self).exec()
         else:
@@ -849,6 +1114,12 @@ def erro_check(erro: MissingMods):
 
 def run(app: App) -> int:
     qt = QApplication.instance() or QApplication(sys.argv)
+    # O tema é aplicado aqui e em nenhum outro lugar. Os testes montam a janela
+    # com um QApplication cru, então nenhum widget pode depender disto para
+    # existir — só para ficar bonito.
+    qt.setApplicationName("PZ World Share")
+    theme.apply_theme(qt)
+    qt.setWindowIcon(icons.app_icon())
     window = MainWindow(app)
     window.show()
     return qt.exec()

@@ -31,6 +31,11 @@ a = Analysis(
         "keyring.backends.SecretService",
         "keyring.backends.macOS",
         "keyring.backends.fail",
+        # Os ícones são SVG escrito dentro do `ui/icons.py`, e rasterizar SVG
+        # precisa do Qt6Svg.dll mais o plugin `imageformats/qsvg`. O import é
+        # estático lá, mas declarar aqui protege contra alguém torná-lo preguiçoso
+        # depois — e a falha só apareceria no .exe, sem ícone nenhum.
+        "PySide6.QtSvg",
     ],
     hookspath=[],
     hooksconfig={},

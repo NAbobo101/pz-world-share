@@ -69,10 +69,13 @@ def janela(qt_app, tmp_path: Path):
 
 def test_a_janela_abre_e_lista_o_mundo_local(janela):
     pagina = janela.list_page
-    assert pagina.table.rowCount() == 1
-    assert pagina.table.item(0, 0).text() == "servertest"
-    assert pagina.table.item(0, 1).text() == "Neste computador"
-    assert "não vinculado" in pagina.table.item(0, 2).text()
+    assert len(pagina.cards) == 1
+    assert pagina.cards[0].entry.name == "servertest"
+
+    nome, onde, repo = pagina.row_texts(0)
+    assert nome == "servertest"
+    assert onde == "Neste computador"
+    assert "não vinculado" in repo
 
 
 def test_lista_vazia_explica_o_que_fazer(qt_app, tmp_path: Path):
@@ -82,9 +85,55 @@ def test_lista_vazia_explica_o_que_fazer(qt_app, tmp_path: Path):
         token_store=TokenStoreFalso(),
     )
     window = MainWindow(app)
-    assert window.list_page.table.rowCount() == 0
+    assert window.list_page.cards == []
+    # `isHidden` e não `isVisible`, pelo mesmo motivo do banner lá embaixo: a
+    # janela do teste nunca é exibida.
+    assert not window.list_page.empty_state.isHidden()
     assert "botão Host" in window.list_page.hint.text()
     window.close()
+
+
+def test_abrir_e_fechar_a_janela_varias_vezes_nao_derruba_o_processo(qt_app, tmp_path: Path):
+    """Regressão de um crash real, e daqueles que não deixam rastro.
+
+    Cada página guarda ``self.window``, e a janela guarda cada página: um ciclo
+    que só o coletor desfaz. Enquanto a pilha de telas era o widget central
+    direto, tudo bem. Ao pôr um widget embrulhando a pilha (para encaixar um
+    cabeçalho), o PySide6 passou a liberar esse ciclo duas vezes — violação de
+    acesso dentro do ``gc``, sem traceback de Python que sirva para alguma coisa.
+
+    O cabeçalho foi para uma ``QToolBar``, que é a área que o ``QMainWindow`` já
+    tem para isso, e a pilha voltou a ser o widget central. Este teste é o que
+    percebe se alguém reintroduzir a camada do meio.
+    """
+    import gc
+
+    zomboid = tmp_path / "Zomboid"
+    build_save(zomboid)
+
+    for volta in range(3):
+        window = MainWindow(
+            App(
+                zomboid_dir=zomboid,
+                registry=WorldRegistry(tmp_path / f"worlds-{volta}.json"),
+                token_store=TokenStoreFalso(),
+            )
+        )
+        qt_app.processEvents()
+        window.close()
+        del window
+        gc.collect()
+
+
+def test_clicar_no_cartao_abre_o_mundo(janela):
+    """O cartão inteiro é o alvo. A tabela exigia selecionar a linha e depois
+    achar o botão Abrir — dois passos para a única coisa que se faz ali."""
+    abertos = []
+    janela.open_world = abertos.append
+    janela.list_page.refresh()
+    janela.list_page.cards[0].activated.emit(janela.list_page.cards[0].entry)
+
+    assert [e.name for e in abertos] == ["servertest"]
 
 
 def test_o_detalhe_mostra_o_selo_e_habilita_o_botao_certo(janela):
@@ -389,6 +438,107 @@ def test_sem_sessao_interrompida_o_banner_fica_escondido(janela):
 
 def test_o_botao_de_desvincular_existe_na_tela_de_detalhe(janela):
     assert "Desvincular" in janela.detail_page.unlink_button.text()
+
+
+def test_o_banner_de_lock_aparece_quando_outra_pessoa_hospeda(janela):
+    from datetime import UTC, datetime
+
+    from pzshare.domain.models import Lock
+
+    lock = Lock("amigo", datetime(2026, 8, 12, 14, 5, tzinfo=UTC), 3, "0.1.0")
+    janela.detail_page.show_status(_status(SyncAction.PULL, lock=lock), [])
+
+    assert not janela.detail_page.lock_banner.isHidden()
+    assert "amigo" in janela.detail_page.lock_banner.label.text()
+
+    janela.detail_page.show_status(_status(SyncAction.IN_SYNC), [])
+    assert janela.detail_page.lock_banner.isHidden()
+
+
+# --------------------------------------------------------------------------- #
+# Qual botão é o principal
+# --------------------------------------------------------------------------- #
+#
+# Antes os dois tinham o mesmo peso, em todo estado. Quem abria a tela via duas
+# opções igualmente convidativas e nenhuma pista de qual era a da vez — e clicar
+# em Hospedar com o mundo desatualizado é justamente o caminho para o conflito
+# que o app existe para evitar.
+
+
+def test_com_o_mundo_em_dia_hospedar_e_o_botao_principal(janela):
+    janela.detail_page.show_status(_status(SyncAction.IN_SYNC), [])
+    assert janela.detail_page.host_button.property("variant") == "primary"
+    assert janela.detail_page.sync_button.property("variant") == "secondary"
+
+
+@pytest.mark.parametrize(
+    "acao", [SyncAction.PULL, SyncAction.PUSH, SyncAction.INIT, SyncAction.CONFLICT]
+)
+def test_fora_disso_sincronizar_e_o_botao_principal(janela, acao):
+    janela.detail_page.show_status(_status(acao), [])
+    assert janela.detail_page.sync_button.property("variant") == "primary"
+    assert janela.detail_page.host_button.property("variant") == "secondary"
+
+
+def test_a_ordem_dos_botoes_nao_muda_com_o_estado(janela):
+    """Só o peso muda. Trocar os botões de lugar entre dois refreshes moveria o
+    alvo de baixo do cursor de quem já estava indo clicar."""
+    layout = janela.detail_page.sync_button.parentWidget().layout()
+
+    def posicoes():
+        janela.detail_page.show_status(_status(SyncAction.IN_SYNC), [])
+        antes = layout.indexOf(janela.detail_page.sync_button)
+        janela.detail_page.show_status(_status(SyncAction.PULL), [])
+        return antes, layout.indexOf(janela.detail_page.sync_button)
+
+    antes, depois = posicoes()
+    assert antes == depois
+
+
+# --------------------------------------------------------------------------- #
+# O que começa fechado
+# --------------------------------------------------------------------------- #
+
+
+def test_os_mods_comecam_recolhidos(janela):
+    """A lista ocupava noventa pixels o tempo todo — inclusive para dizer
+    "(nenhum)". Fechada, ela some do caminho e a contagem já responde."""
+    secao = janela.detail_page.mods_section
+    assert not secao.is_expanded()
+    assert secao.content.isHidden()
+
+    janela.detail_page.show_status(_status(SyncAction.IN_SYNC), [])
+    assert "(0)" in secao.count.text()
+
+
+def test_o_log_da_sessao_comeca_atras_de_detalhes(janela):
+    assert not janela.session_page.details.is_expanded()
+
+
+def test_uma_sessao_que_falha_abre_o_log_sozinha(janela, monkeypatch):
+    """É a hora em que o log deixa de ser ruído e vira a única coisa que importa.
+
+    O ``QMessageBox`` precisa ser silenciado: ``_session_failed`` abre um diálogo
+    modal, e modal sem ninguém para fechar trava a suíte inteira.
+    """
+    from PySide6.QtWidgets import QMessageBox
+
+    monkeypatch.setattr(QMessageBox, "warning", staticmethod(lambda *a, **k: None))
+
+    janela.session_page.begin("servertest")
+    janela._session_failed("o GitHub recusou o envio", PzShareError("recusou"))
+
+    assert janela.session_page.details.is_expanded()
+    assert "recusou" in janela.session_page.log.toPlainText()
+
+
+def test_terminada_a_sessao_o_aviso_de_nao_fechar_some(janela):
+    pagina = janela.session_page
+    pagina.begin("servertest")
+    assert not pagina.aviso.isHidden()
+    pagina.end()
+    assert pagina.aviso.isHidden()
+    assert pagina.back_button.property("variant") == "primary"
 
 
 # --------------------------------------------------------------------------- #
