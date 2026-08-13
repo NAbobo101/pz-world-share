@@ -98,10 +98,32 @@ _PAPEIS = {
 
 _cache: dict[tuple, QIcon] = {}
 
+_tela = None
+_tela_dona = None
+
 
 def _dpr() -> float:
-    tela = QGuiApplication.primaryScreen() if QGuiApplication.instance() else None
-    return float(tela.devicePixelRatio()) if tela is not None else 1.0
+    """A razão de pixels da tela, com a ``QScreen`` guardada numa global.
+
+    ``QGuiApplication.primaryScreen()`` devolve um objeto que pertence à
+    aplicação, e o PySide6 cria um invólucro Python novo a cada chamada — quando
+    o coletor recolhe esse invólucro, leva junto o objeto C++ que a aplicação
+    ainda usa. Como isto é chamado a cada ícone desenhado, são centenas de
+    chances por sessão de derrubar a tela primária por baixo do Qt.
+
+    É a terceira vez que este mesmo padrão aparece aqui (as outras duas estão no
+    ``theme.py``): acessor de singleton da aplicação chamado em laço, sem manter
+    referência.
+    """
+    global _tela, _tela_dona
+
+    app = QGuiApplication.instance()
+    if app is None:
+        return 1.0
+    if _tela is None or _tela_dona is not app:
+        _tela = app.primaryScreen()
+        _tela_dona = app
+    return float(_tela.devicePixelRatio()) if _tela is not None else 1.0
 
 
 def _cor(role: str) -> str:

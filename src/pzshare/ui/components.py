@@ -356,7 +356,11 @@ class FactGrid(QWidget):
     def clear(self) -> None:
         for w in self._widgets:
             self.grid.removeWidget(w)
-            w.setParent(None)
+            # Sem `setParent(None)` aqui, de propósito. Órfão, o widget volta a
+            # ser propriedade do Python; com um `deleteLater` já na fila, os dois
+            # lados acabam destruindo o mesmo objeto — e o estouro só aparece
+            # quando alguém gira o laço de eventos, longe daqui.
+            w.hide()
             w.deleteLater()
         self._widgets = []
 

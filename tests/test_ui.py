@@ -585,10 +585,22 @@ def _roda_o_runner(work, **callbacks):
     prazo = QDeadlineTimer(10_000)
     while not acabou and not prazo.hasExpired():
         QCoreApplication.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, 20)
-    while runner.busy and not prazo.hasExpired():
+
+    # Esperar `busy` cair não basta, e a diferença é uma corrida de verdade:
+    # `busy` vira falso assim que o resultado é entregue, mas quem encerra a
+    # thread é o `_settle`, que só roda depois, no `finished`. Entre um e outro o
+    # runner ainda segura uma `QThread` viva — e como os testes abaixo descartam
+    # o que este helper devolve, o coletor destrói essa QThread com a thread
+    # ainda rodando. Aí o Qt aborta o processo inteiro com
+    # "QThread: Destroyed while thread is still running", derrubando a suíte num
+    # teste que não tem nada a ver com o problema.
+    while (
+        runner.busy or runner._thread is not None
+    ) and not prazo.hasExpired():
         QCoreApplication.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, 20)
 
     assert acabou, "o job não terminou em 10 s"
+    assert runner._thread is None, "a thread do job não foi encerrada em 10 s"
     return runner
 
 

@@ -184,7 +184,10 @@ class WorldListPage(QWidget):
 
         for cartao in self.cards:
             self._cards_layout.removeWidget(cartao)
-            cartao.setParent(None)
+            # O cartão continua filho desta página até o `deleteLater` rodar.
+            # Órfã-lo antes devolveria a posse ao Python, e aí o coletor e a fila
+            # de eventos destroem o mesmo objeto cada um por sua conta.
+            cartao.hide()
             cartao.deleteLater()
         self.cards = []
 
