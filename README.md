@@ -19,8 +19,8 @@ o progresso de alguém desaparecendo.
 | **O revezamento** | Um `lock.json` escrito por *compare-and-swap*. Duas pessoas apertando "Hospedar" no mesmo minuto leem o mesmo `sha`; a primeira a escrever ganha e a segunda leva 409 do GitHub. Sem servidor no meio. |
 | **O fim da sessão** | O app lança o `ProjectZomboid64.exe` como processo filho e espera ele sair. É aí que o backup dispara. |
 
-Git LFS não serve: o plano grátis dá 1 GB, que um mundo estoura na primeira ou
-segunda sessão.
+Git LFS não serve: o plano grátis dá 1 GB, e o mundo já estoura isso na primeira
+ou segunda sessão.
 
 ## Instalar
 
@@ -37,7 +37,7 @@ Get-FileHash PZWorldShare.exe -Algorithm SHA256
 
 Se o Windows barrar na primeira execução (*"O Windows protegeu o seu PC"*):
 **Mais informações** → **Executar assim mesmo**. Executável sem assinatura
-digital é sempre barrado — assinar exige certificado pago.
+digital é sempre barrado: assinar exigiria certificado pago.
 
 Para rodar a partir do código:
 
@@ -60,8 +60,8 @@ pzshare --help     # ou use pela linha de comando
    em seu nome, abre o jogo — e quando você fechar, publica o backup e libera
    para o próximo.
 
-Se o app não achar seus mundos ou o jogo — porque o Zomboid está num disco
-secundário, por exemplo — abra **Configurações** e aponte a pasta. Cada linha
+Se o app não achar seus mundos ou o jogo (porque o Zomboid está num disco
+secundário, por exemplo), abra **Configurações** e aponte a pasta. Cada linha
 valida na hora (quantos mundos achou, se o executável está lá, quantos mods
 você assinou) e o rodapé diz de onde veio cada valor.
 
@@ -194,15 +194,16 @@ Checklist da v0.1.0, em ordem. Pode apagar esta seção quando a release existir
 - [ ] `git push origin main` — publica o workflow no branch default, que é o
       pré-requisito para o botão *Run workflow* aparecer no Actions
 - [ ] Build de teste sem gastar tag: `gh workflow run "Publicar release"` e
-      `gh run watch`. É o único jeito de ver o runner **Windows** — o binário
+      `gh run watch`. É o único jeito de ver o runner **Windows**: o binário
       que se constrói aqui no Linux não prova nada sobre o `.exe`. No log do
       passo *Conferir que o .exe abre*, o `config` tem que dizer que o login é
       por código de oito caracteres
 - [ ] `git tag v0.1.0 && git push origin --tags`
 - [ ] Baixar o `.exe` num Windows, conferir o hash com `Get-FileHash` e abrir
 
-Custo: o repositório é privado, então os minutos são cobrados e o Windows conta
-2x — ~9 min por execução completa, dos 2.000/mês da conta grátis.
+Custo: o repositório é privado, então os minutos são cobrados, e o Windows
+conta 2x: cerca de 9 min por execução completa, dos 2.000 por mês da conta
+grátis.
 
 ### Publicar uma release
 
